@@ -58,15 +58,15 @@ upgrade:
     - 516
   # Cost to upgrade from L(index+1) to L(index+2). Index 0 = L1->L2 cost, ... index 8 = L9->L10 cost
   costs:
-    - 50000
-    - 160000
-    - 460000
-    - 510000
-    - 580000
-    - 675000
-    - 712000
-    - 1840000
-    - 2920000
+    - 5000
+    - 16000
+    - 46000
+    - 51000
+    - 58000
+    - 67500
+    - 71200
+    - 184000
+    - 292000
   placeholder-item:
     material: GRAY_STAINED_GLASS_PANE
     next-level-material: LIME_STAINED_GLASS_PANE

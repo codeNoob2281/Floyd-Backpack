@@ -42,6 +42,10 @@ command:
       max-level: "§cYour backpack is already at max level (Lv{0})."
       no-permission: "§cNo permission to upgrade backpack."
       disabled: "§cBackpack upgrade is disabled on this server."
+      economy-unavailable: "§cEconomy is not ready, unable to upgrade. Please contact an administrator."
+      insufficient-funds: "§cInsufficient balance, upgrading requires {0}."
+      deduct-failed: "§cFailed to deduct the cost, upgrade cancelled."
+      cost-deducted: "§eDeducted {0}."
       status: "§6Backpack: Lv{0} | §b{1}/{2} slots used."
     setlevel:
       success: "§aSet {0}''s backpack to Lv{1} ({2} slots)."
@@ -53,7 +57,7 @@ chest-ui:
   placeholder:
     next-level-slot-name: "§aNext Level Unlock"
     next-level-slot-lore: "§eShift+Left-click to upgrade"
-    locked-slot-name: "§7Unlocked"
+    locked-slot-name: "§7Locked"
   upgrade-confirm:
     title: "§6Upgrade Confirmation"
     current-lv: "§eCurrent: Lv{0}"
@@ -62,6 +66,7 @@ chest-ui:
     next-lv: "§aNext: Lv{0}"
     next-lv-lore: "§7{0} slots"
     cost-title: "§eCost"
+    cost-value: "§6{0} coins"
     cost-placeholder: "§7Coming soon..."
     confirm: "§a✔ Confirm"
     cancel: "§c✘ Cancel"
@@ -107,3 +112,6 @@ backpack-tool:
   item-name: "§b[Floyd-Backpack]§6 Right-click to open backpack"
   lore-line1: "§aHold this item and right-click to open backpack"
   lore-line2: "§aOr use the /bp command to open"
+player-join:
+  open-backpack: "§6§lPersonal Storage §7- Type §a/bp §7to open your storage"
+  newbie-upgrade: "§bNewbie tip: expand your storage with coins via the §aUpgrade §bbutton at the bottom"

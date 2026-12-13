@@ -42,6 +42,10 @@ command:
       max-level: "§c背包已达最大等级 (Lv{0})。"
       no-permission: "§c无背包升级权限。"
       disabled: "§c本服务器已禁用背包升级。"
+      economy-unavailable: "§c经济系统未就绪，无法升级，请联系管理员。"
+      insufficient-funds: "§c余额不足，升级需要 {0}。"
+      deduct-failed: "§c扣费失败，升级已取消。"
+      cost-deducted: "§e已扣除 {0}。"
       status: "§6背包: Lv{0} | §b已用 {1}/{2} 格。"
     setlevel:
       success: "§a已将 {0} 的背包设为 Lv{1} ({2} 格)。"
@@ -62,6 +66,7 @@ chest-ui:
     next-lv: "§a升级后: Lv{0}"
     next-lv-lore: "§7{0} 格"
     cost-title: "§e消耗"
+    cost-value: "§6{0} 金币"
     cost-placeholder: "§7暂未开放..."
     confirm: "§a✔ 确认升级"
     cancel: "§c✘ 取消"
@@ -107,3 +112,6 @@ backpack-tool:
   item-name: "§b[Floyd-Backpack]§6 右键打开背包"
   lore-line1: "§a§l手持该物品，右键打开背包"
   lore-line2: "§a§l也可以输入指令/bp打开"
+player-join:
+  open-backpack: "§6§l个人仓库 §7- 输入 §a/bp §7打开你的个人仓库"
+  newbie-upgrade: "§b新手提示：仓库可用金币逐级扩容，容量不够时在仓库底部点「§a升级仓库§b」即可扩容"

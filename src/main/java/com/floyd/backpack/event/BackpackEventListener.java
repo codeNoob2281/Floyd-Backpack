@@ -5,6 +5,7 @@ import com.floyd.backpack.entity.Backpack;
 import com.floyd.backpack.entity.PlaceHolderItem;
 import com.floyd.backpack.message.ChestUIMsg;
 import com.floyd.backpack.message.CommandBackpackUpgradeMsg;
+import com.floyd.backpack.message.PlayerJoinMsg;
 import com.floyd.backpack.service.PlayerBackpackManager;
 import com.floyd.backpack.setting.properties.UpgradeSettings;
 import com.floyd.backpack.BackpackPluginAccessor;
@@ -88,13 +89,11 @@ public class BackpackEventListener implements Listener {
         } catch (Exception e) {
             logger.warn("Failed to preload backpack for player [{}]", player.getName(), e);
         }
-        // 进服引导：欢迎消息 + 首次玩家新手提示（延迟1秒发送避开进服刷屏；不自动开菜单/不自动发物品）
+        // 进服提示：仅展示仓库相关引导（延迟1秒发送避开进服刷屏；不自动开菜单/不自动发物品）
         Bukkit.getScheduler().runTaskLater(BackpackPluginAccessor.getPlugin(), () -> {
-            player.sendMessage("§6§l欢迎来到 §a鱼乐服务器 §6§l！");
-            player.sendMessage("§7输入 §a/menu §7打开主菜单，§a/bp §7打开个人仓库");
+            player.sendMessage(PlayerJoinMsg.OPEN_BACKPACK.content());
             if (!player.hasPlayedBefore()) {
-                player.sendMessage("§b新手提示：主菜单可传送 / 交易 / 银行 / 声望，仓库可花金币逐级扩容");
-                player.sendMessage("§b遇到问题可在主菜单 → 辅助功能 / 显示设置 中调整，或联系管理员");
+                player.sendMessage(PlayerJoinMsg.NEWBIE_UPGRADE.content());
             }
         }, 20L);
     }

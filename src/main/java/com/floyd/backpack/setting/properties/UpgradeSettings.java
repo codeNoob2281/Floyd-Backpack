@@ -35,5 +35,5 @@ public class UpgradeSettings implements PluginSettingsHolder {
 
     @Comment("Cost (economy) to upgrade FROM level (index+1) TO level (index+2). Index 0 = cost to upgrade from L1 to L2, index 8 = cost L9 to L10. Length must be MAX_LEVEL - 1")
     public static @NotNull ListProperty<Long> UPGRADE_COSTS = new ListProperty<>("upgrade.costs", PrimitivePropertyType.LONG,
-            50000L, 160000L, 460000L, 510000L, 580000L, 675000L, 712000L, 1840000L, 2920000L);
+            5000L, 16000L, 46000L, 51000L, 58000L, 67500L, 71200L, 184000L, 292000L);
 }
