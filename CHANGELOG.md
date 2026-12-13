@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.0-SNAPSHOT
+## 1.3.0 (2026-12-13)
 
 ### Features
 - 背包数据改为数据库存储：SQLite（单体服务器）/ MySQL / PostgreSQL（跨服共库）
@@ -9,17 +9,24 @@
 - 退出/关服保存前等待在途异步自动保存，避免延迟 autosave 覆盖新服数据
 - 历史数据迁移：首次启动自动导入旧 `backpack/*.json`，成功后归档到 `backpack-legacy-<时间戳>/`；新增 `/bp migrate [--dry-run] [--force]`
 - 新增数据库配置节（`database.*`）与 `floydbackpack.migrate` 权限
+- 进服提示改为仅展示仓库相关引导，并接入 i18n
+
+### Bug Fixes
+- 修复打开背包放入物品后 `/bp save-all`、自动保存、退出时漏存：保存前先从当前打开视图同步到存储数组，不再依赖点击事件的视图状态
 
 ### Refactors
 - 移除文件存储相关代码（JSON 读写、文件损坏备份、`initDataDirs`），`BackpackPluginAccessor` 旧路径方法改名为 `getLegacyBackpackDataPath()` 仅供迁移使用
-- 等级→容量映射抽为 `BackpackLevelConfig`，供管理器与迁移共用
+- 等级→容量映射抽为 `BackpackLevelConfig`，供管理器与迁移共用；最大等级与容量上限改由 `upgrade.levels` 列表控制，移除 `upgrade.max-level` / `upgrade.max-slots` 配置项
 - JDBC 驱动改为 `plugin.yml` `libraries` 运行时加载，不打进插件 jar
 - 数据库改由 Floyd-Core `@EnableDatabase` 自动装配（`DatabaseManager` 与 ORM Bean 均由框架创建），删除插件内 `DatabaseConfig` 与 `DatabaseSettings`；`database.migrate-legacy-files` 迁到插件 `MigrationSettings`
+- i18n 默认值统一改为英文，补齐缺失语言键，修正 en 占位符错译
 
 ### Chores
 - 依赖 Floyd-Core 1.0.7（新增 ORM `@Version` 乐观锁与可配置 `DatabaseManager`）
 - 引入 JUnit 5，新增 `LegacyBackpackJsonTest`、`BackpackRepositoryTest`
-- 版本号升级为 1.3.0-SNAPSHOT
+- 升级金币花费默认值整体缩小 10 倍
+- 项目指令文件迁移为 `AGENTS.md` + `.agents/`（rules 与 skills），兼容主流 agent
+- 版本号升级为 1.3.0
 
 ## 1.1.0 (2026-07-19)
 
