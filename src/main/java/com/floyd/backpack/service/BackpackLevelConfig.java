@@ -55,22 +55,22 @@ public class BackpackLevelConfig implements InitializingBean, SettingsReloadAwar
     }
 
     /**
-     * 最大等级。
+     * 最大等级，即 {@code upgrade.levels} 的条目数。
      *
      * @return 最大等级
      */
     public int getMaxLevel() {
-        return pluginSettingsManager.getProperty(UpgradeSettings.MAX_LEVEL);
+        return levelSlotMap.size();
     }
 
     /**
-     * 指定等级的可用槽位数，受 {@code upgrade.max-slots} 硬上限约束。
+     * 指定等级的可用槽位数，直接取自 {@code upgrade.levels}；未定义该等级时按 {@code level * 9} 兜底。
+     * 物理上限由 {@link com.floyd.backpack.entity.Backpack#TOTAL_CAPACITY} 保证。
      *
      * @param level 等级
      * @return 可用槽位数
      */
     public int getUsableSlots(int level) {
-        Integer usableSlots = levelSlotMap.getOrDefault(level, level * 9);
-        return Math.min(pluginSettingsManager.getProperty(UpgradeSettings.MAX_SLOTS), usableSlots);
+        return levelSlotMap.getOrDefault(level, level * 9);
     }
 }

@@ -40,10 +40,6 @@ autosave:
 upgrade:
   # Whether backpack upgrade is enabled
   enabled: true
-  # Maximum backpack level
-  max-level: 10
-  # Maximum slots (hard cap)
-  max-slots: 1024
   # The number of backpack slots corresponding to each level, with index 0 representing level 1
   levels:
     - 15

@@ -59,7 +59,7 @@ To add a new subcommand: create a class extending `AbstractCmdHandler`, annotate
 
 - **Global slot array + paging**: items are stored in a fixed `ItemStack[TOTAL_CAPACITY]` (516) indexed by global slot; the GUI renders `STORAGE_PER_PAGE = 45` slots per page plus a 9-slot nav bar.
 - **Lazy view creation**: `getInventory()` builds the current page view on first use; `openPage()` syncs the open view back into the slot array before switching pages.
-- **Size validation**: usable slots come from `BackpackLevelConfig` (level → slots, capped by `upgrade.max-slots`); `usableSlots` is clamped to `1..TOTAL_CAPACITY`.
+- **Size validation**: usable slots come from `BackpackLevelConfig`, derived from the `upgrade.levels` list (its length defines the max level, its last entry the capacity cap); `usableSlots` is clamped to `1..TOTAL_CAPACITY`.
 - **Concurrency**: `ReentrantLock lock` per backpack instance guards the in-memory item array; `dirty`/`version` are `volatile`. Persistence to the database happens in `PlayerBackpackManager`.
 
 ### Persistence (`PlayerBackpackManager` + `repository/`)

@@ -61,7 +61,7 @@ public class BackpackStateCodec {
                     backpack.setStoredItem(slot, itemStack);
                 }
             } else {
-                // 配置的容量比库中数据小（例如下调 max-level），保留物品到溢出区
+                // 配置的容量比库中数据小（例如下调 upgrade.levels），保留物品到溢出区
                 overflow.putIfAbsent(slot, base64);
             }
         });

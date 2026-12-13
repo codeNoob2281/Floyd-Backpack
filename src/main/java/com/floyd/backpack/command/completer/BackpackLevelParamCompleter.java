@@ -1,8 +1,7 @@
 package com.floyd.backpack.command.completer;
 
-import com.floyd.backpack.setting.properties.UpgradeSettings;
+import com.floyd.backpack.service.BackpackLevelConfig;
 import com.floyd.core.command.param.ParameterCompleter;
-import com.floyd.core.settings.PluginSettingsManager;
 import org.bukkit.command.CommandSender;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -18,11 +17,11 @@ import java.util.stream.IntStream;
 public class BackpackLevelParamCompleter implements ParameterCompleter {
 
     @Autowired
-    private PluginSettingsManager pluginSettingsManager;
+    private BackpackLevelConfig levelConfig;
 
     @Override
     public List<String> complete(CommandSender commandSender, String partial) {
-        Integer maxLevel = pluginSettingsManager.getProperty(UpgradeSettings.MAX_LEVEL);
+        int maxLevel = levelConfig.getMaxLevel();
         // 1 => maxLevel
         return IntStream.rangeClosed(1, maxLevel)
                 .mapToObj(String::valueOf)
