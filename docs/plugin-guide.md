@@ -2,17 +2,20 @@
 
 ## 概述
 
-Floyd-Backpack 是一个 PaperMC 服务器背包插件，为每位玩家提供独立的 54 格存储空间。插件基于 Floyd-Core 框架开发，支持数据持久化、国际化、背包工具快捷打开和二次确认防误操作。
+Floyd-Backpack 是一个基于 PaperMC 的背包插件，为每位玩家提供独立的、可分页并可升级容量的个人仓库。插件基于 Floyd-Core 框架开发，数据存数据库（SQLite / MySQL / PostgreSQL），支持跨服乐观锁、旧 JSON 数据迁移、定时自动保存、完整国际化（英 / 简中 / 繁中）、Vault 经济升级与 PlaceholderAPI 变量。
 
 ## 功能
 
-- **54 格背包**: 每位玩家拥有独立的双箱容量存储空间，数据按 UUID 隔离
-- **背包工具**: 玩家加入或重生时自动获取工具物品（末影之眼），右键点击即可打开背包；为防止误操作，工具物品无法存入背包
-- **数据持久化**: 数据存数据库（SQLite / MySQL / PostgreSQL），退出时落库、定时自动保存、关服批量保存
-- **清空功能**: 一键清空背包，支持二次确认机制和可配置的超时时间
-- **国际化**: 内置英文和简体中文，通过配置文件切换，背包标题随语言动态更新
-- **热重载**: 支持不重启服务器重新加载配置
-- **并发安全**: 背包数据使用 `ReentrantLock` 保证线程安全
+- **多页背包**: 全局槽位数组（最大 516 格）按页渲染，每页 45 个存储格 + 9 格导航栏（上一页 / 下一页 / 整理 / 全部存入 / 全部取出 / 操作说明 / 升级 / 返回 / 页码），数据按 UUID 隔离
+- **容量升级**: 等级→容量由 `upgrade.levels` 列表控制（默认 10 级：15,25,35,53,65,73,128,156,256,516 格），升级费用由 `upgrade.costs` 配置并通过 Vault 经济扣费；`upgrade.levels` 的条目数即最大等级，最后一项即容量上限
+- **数据库存储**: SQLite（单体）/ MySQL / PostgreSQL（跨服共库），首次启动自动建表；`@Version` 乐观锁，多服同写同一玩家时后写者放弃覆盖并记 warn
+- **自动保存与安全关服**: 定时保存脏数据；退出/关服前等待在途异步保存，避免延迟写入覆盖新数据
+- **历史数据迁移**: 首次启动可自动导入旧 `backpack/*.json`，成功后归档到 `backpack-legacy-<时间戳>/`；也可 `/bp migrate` 手动迁移
+- **清空功能**: 一键清空背包，带二次确认机制与可配置超时
+- **国际化**: 内置英文 / 简体中文 / 繁体中文，可动态切换与扩展
+- **PlaceholderAPI**: 暴露已用 / 总 / 剩余格数与当前等级变量
+- **热重载**: 支持不重启服务器重新加载配置（`database.*` 需重启）
+- **并发安全**: 每个背包实例使用 `ReentrantLock` 保证线程安全
 
 ## 命令
 
@@ -23,11 +26,15 @@ Floyd-Backpack 是一个 PaperMC 服务器背包插件，为每位玩家提供�
 | `/backpack clear` | - | `floydbackpack.clear` | 清空背包（需二次确认） |
 | `/backpack clear confirm` | - | `floydbackpack.clear` | 确认清空背包 |
 | `/backpack clear cancel` | - | `floydbackpack.clear` | 取消清空 |
-| `/backpack reload` | - | `floydbackpack.reload` | 重新加载配置 |
-| `/backpack help` | - | `floydbackpack.help` | 显示帮助信息 |
+| `/backpack upgrade` | - | `floydbackpack.upgrade` | 升级背包容量（打开确认界面） |
+| `/backpack set-level <玩家> <等级>` | - | `floydbackpack.admin` | 设置指定玩家的背包等级（管理员） |
+| `/backpack save-all` | - | `floydbackpack.saveall` | 立即将所有背包数据落库 |
 | `/backpack migrate [--dry-run] [--force]` | - | `floydbackpack.migrate` | 导入历史 JSON 背包数据到数据库 |
+| `/backpack reload` | - | `floydbackpack.reload` | 重新加载配置 |
+| `/backpack version` | - | `floydbackpack.version` | 显示版本信息 |
+| `/backpack help` | - | `floydbackpack.help` | 显示帮助信息 |
 
-> 控制台无法执行背包相关命令。
+> 玩家专属命令（`open` / `clear` / `upgrade`）不能由控制台执行；管理命令（`save-all`、`migrate`、`set-level`、`reload`、`version`、`help`）可由控制台执行。
 
 ### 使用示例
 
@@ -35,23 +42,23 @@ Floyd-Backpack 是一个 PaperMC 服务器背包插件，为每位玩家提供�
 # 打开背包
 /bp
 
-# 或完整命令
-/backpack
+# 升级背包（打开确认界面）
+/bp upgrade
 
 # 清空背包（触发二次确认）
 /bp clear
-
-# 确认清空（不可逆操作）
 /bp clear confirm
-
-# 取消清空
 /bp clear cancel
+
+# 立即将所有数据落库
+/bp save-all
+
+# 先试运行预览历史迁移，再正式导入
+/bp migrate --dry-run
+/bp migrate
 
 # 重新加载配置
 /bp reload
-
-# 查看帮助
-/bp help
 ```
 
 ### 清空操作流程
@@ -67,18 +74,25 @@ Floyd-Backpack 是一个 PaperMC 服务器背包插件，为每位玩家提供�
 |---------|--------|------|
 | `floydbackpack.open` | `true`（所有人） | 允许玩家打开背包 |
 | `floydbackpack.clear` | `op`（管理员） | 允许玩家清空背包 |
-| `floydbackpack.reload` | `op`（管理员） | 允许重新加载配置 |
+| `floydbackpack.upgrade` | `true`（所有人） | 允许玩家升级背包 |
 | `floydbackpack.help` | `true`（所有人） | 显示帮助信息 |
+| `floydbackpack.version` | `true`（所有人） | 显示版本信息 |
+| `floydbackpack.admin` | `op`（管理员） | 管理员命令（如 `set-level`） |
+| `floydbackpack.saveall` | `op`（管理员） | 立即触发全量保存 |
+| `floydbackpack.migrate` | `op`（管理员） | 导入历史 JSON 数据 |
+| `floydbackpack.reload` | `op`（管理员） | 允许重新加载配置 |
 
-## 背包工具
+## 背包与升级
 
-玩家加入服务器或重生时，若物品栏中没有工具物品，会自动获得一个 **末影之眼** 作为背包工具。
+- 背包界面每页 45 个存储格 + 底部导航栏；超出当前等级容量的锁定格显示为玻璃板占位符。
+- 每级容量取 `upgrade.levels`，升级价格取 `upgrade.costs`（费用条数 = 等级数 − 1）。
+- 点击「升级仓库」（右下角）打开确认界面，显示下一级容量与费用；确认后经 **Vault** 扣费并扩容。容量变化后放不下的物品进入溢出区，不会丢失。
+- 升级依赖 **Vault** 经济；无经济时不可升级。
 
-- **获取方式**: 玩家加入/重生时自动发放
-- **使用方式**: 手持工具物品右键点击，即可打开背包
-- **锁定保护**: 工具物品**无法**通过点击、拖拽、Shift 移动或快捷键放入背包界面，防止误存
-- **识别机制**: 基于 `PersistentDataContainer` 标签识别，支持多语言环境；同时保留基于物品类型和附魔的向后兼容识别
-- **替代方式**: 也可使用 `/bp` 命令打开背包
+## 打开背包与背包工具
+
+- 使用 `/bp`（或 `/backpack`），或由服务器菜单按钮执行该命令打开。
+- 旧版背包工具（经 `PersistentDataContainer` 标记的末影之眼）仍被识别，右键即可打开；该工具物品**无法**存入背包（点击、拖拽、Shift 移动、快捷键均被拦截），避免误存后无法打开背包。
 
 ## 配置
 
@@ -89,18 +103,55 @@ Floyd-Backpack 是一个 PaperMC 服务器背包插件，为每位玩家提供�
 ```yaml
 logging:
   file:
-    enable: true       # 是否启用文件日志
-  level: INFO          # 日志级别
-
+    enable: true         # 是否启用文件日志
+  level: INFO            # 日志级别
 command:
   backpack:
     clear:
-      enable: true         # 是否启用背包清空命令
-      need-confirm: true   # 清空前是否需要二次确认
-      confirm-interval: 30000  # 二次确认超时时间（毫秒）
-
+      enable: true           # 是否启用背包清空命令
+      need-confirm: true     # 清空前是否需要二次确认
+      confirm-interval: 5000 # 二次确认超时时间（毫秒）
 i18n:
-  locale: en           # 语言设置，可选 en / zh_cn
+  locale: zh_cn          # 语言设置，可选 en / zh_cn / zh_tw
+database:
+  type: SQLITE           # 存储后端：SQLITE（单体）/ MYSQL / PGSQL（跨服）
+  host: 127.0.0.1        # 仅 MYSQL / PGSQL
+  port: 3306
+  name: floyd_backpack   # SQLITE：数据目录下的文件名（不含 .db 后缀）
+  user: root
+  password: ''
+  jdbc-properties: ''    # 额外 JDBC 连接属性，key=value 以 & 连接
+  pool-size: 10          # 连接池大小（SQLite 强制为 1）
+  migrate-legacy-files: true  # 启动时导入旧 backpack/*.json
+autosave:
+  enable: true           # 是否启用定时自动保存
+  interval: 300000       # 自动保存间隔（毫秒，最小 1000）
+upgrade:
+  enabled: true
+  levels:                # 每级槽位数；条目数 = 最大等级，末项 = 容量上限
+    - 15
+    - 25
+    - 35
+    - 53
+    - 65
+    - 73
+    - 128
+    - 156
+    - 256
+    - 516
+  costs:                 # 从 L(索引+1) 升到 L(索引+2) 的费用
+    - 5000
+    - 16000
+    - 46000
+    - 51000
+    - 58000
+    - 67500
+    - 71200
+    - 184000
+    - 292000
+  placeholder-item:
+    material: GRAY_STAINED_GLASS_PANE
+    next-level-material: LIME_STAINED_GLASS_PANE
 ```
 
 ### 配置项说明
@@ -111,8 +162,17 @@ i18n:
 | `logging.level` | string | `INFO` | 日志输出级别 |
 | `command.backpack.clear.enable` | boolean | `true` | 是否启用 `/bp clear` 命令 |
 | `command.backpack.clear.need-confirm` | boolean | `true` | 清空背包前是否需要二次确认 |
-| `command.backpack.clear.confirm-interval` | long | `30000` | 二次确认的超时时间（毫秒） |
-| `i18n.locale` | string | `en` | 语言区域设置 |
+| `command.backpack.clear.confirm-interval` | long | `5000` | 二次确认的超时时间（毫秒） |
+| `i18n.locale` | string | `zh_cn` | 语言区域设置（`en` / `zh_cn` / `zh_tw`） |
+| `database.type` | string | `SQLITE` | 存储后端（`SQLITE` / `MYSQL` / `PGSQL`） |
+| `database.*` | - | - | host / port / name / user / password / jdbc-properties / pool-size / migrate-legacy-files |
+| `autosave.enable` | boolean | `true` | 是否启用定时自动保存 |
+| `autosave.interval` | long | `300000` | 自动保存间隔（毫秒，最小 1000） |
+| `upgrade.enabled` | boolean | `true` | 是否启用升级功能 |
+| `upgrade.levels` | list<int> | `15,25,...,516` | 每级槽位数（条目数 = 最大等级，末项 = 上限） |
+| `upgrade.costs` | list<long> | `5000,...,292000` | 每级升级费用 |
+| `upgrade.placeholder-item.material` | string | `GRAY_STAINED_GLASS_PANE` | 锁定格占位符材质 |
+| `upgrade.placeholder-item.next-level-material` | string | `LIME_STAINED_GLASS_PANE` | 下一级解锁格占位符材质 |
 
 ### 热重载
 
@@ -122,68 +182,7 @@ i18n:
 /bp reload
 ```
 
-## 国际化
-
-插件内置两套语言文件：
-
-| 语言 | 文件名 | 配置值 |
-|------|--------|--------|
-| 英文 | `language/en.yml` | `en` |
-| 简体中文 | `language/zh_cn.yml` | `zh_cn` |
-
-切换语言后执行 `/bp reload` 即可生效。背包界面的标题会随语言设置动态更新，已打开的老界面会在下次操作时重建为新语言标题，且物品内容不丢失。
-
-### 自定义语言文件
-
-如需添加未内置的语言（如日语），可以手动创建语言文件：
-
-1. 在 `plugins/FloydBackpack/language/` 目录下新建 YAML 文件（若目录不存在则手动创建）
-2. 参照内置语言文件的结构，翻译所有消息键。例如创建日语文件 `language/ja.yml`：
-
-```yaml
-command:
-  backpack:
-    console-not-allowed: "§cコンソールからこのコマンドを実行できません。"
-    reload:
-      start: "§a設定を再読み込み中..."
-      success: "§a再読み込みが完了しました ({0}ms)。"
-      failure: "§c再読み込みに失敗しました。コンソールを確認してください。"
-    help:
-      line1: "§b[Floyd-Backpack] §a§lヘルプ"
-      line2: "§6§n>> コマンド"
-      line3: "§3/bp open §e- §7バックパックを開く"
-      line4: "§3/bp clear §e- §7バックパックを空にする"
-      line5: "§3/bp reload §e- §7設定を再読み込み"
-      line6: "§e詳細: §f§nhttps://github.com/codeNoob2281/Floyd-Backpack"
-    clear:
-      feature-disabled: "§cバックパックを空にする機能は無効です。"
-      pending-operation-exists: "§e保留中の確認操作があります。続行してください。"
-      confirm-delete: "§6バックパックを空にしてもよろしいですか？この操作は元に戻せません。"
-      confirm-timeout: "§9残り {0} 秒以内に確認してください。"
-      no-active-operation: "§e有効な確認操作がありません。"
-      operation-cancelled: "§eバックパックを空にする操作はキャンセルされました。"
-      cleared: "§aバックパックを空にしました。§c{0}§a 個のアイテムを削除。"
-      tip-confirm: "§6確認するには §c/bp clear confirm §6を入力"
-      tip-cancel: "§6キャンセルするには §c/bp clear cancel §6を入力"
-      operation-expired: "§e[Floyd-Backpack] §6前回の操作は期限切れです。"
-chest-ui:
-  backpack-title: "§6{0}のバックパック"
-backpack-tool:
-  item-name: "§b[Floyd-Backpack]§6 右クリックでバックパックを開く"
-  lore-line1: "§aこのアイテムを持って右クリックでバックパックを開く"
-  lore-line2: "§aまたは /bp コマンドを使用"
-```
-
-3. 修改 `config.yml` 中的语言配置：
-
-```yaml
-i18n:
-  locale: ja
-```
-
-4. 执行 `/bp reload` 使新语言生效
-
-> 语言文件必须与内置文件保持相同的 YAML 结构和键名，否则插件可能无法正确加载。若插件无法自动读取外部语言文件，可将文件置于源码 `src/main/resources/language/` 目录后重新构建。
+> 大部分配置（清空、i18n、自动保存、升级）可热重载；**`database.*` 修改后需重启服务器**。
 
 ## 数据存储
 
@@ -288,11 +287,46 @@ database:
 - SQLite：定期复制 `plugins/FloydBackpack/floyd_backpack.db`（建议先 `/bp save-all`）
 - MySQL / PostgreSQL：使用 `mysqldump` / `pg_dump` 定期导出 `floyd_backpack` 与 `floyd_backpack_item` 两张表
 
+## 国际化
+
+插件内置三套语言文件：
+
+| 语言 | 文件名 | 配置值 |
+|------|--------|--------|
+| 英文 | `language/en.yml` | `en` |
+| 简体中文 | `language/zh_cn.yml` | `zh_cn` |
+| 繁体中文 | `language/zh_tw.yml` | `zh_tw` |
+
+切换语言（修改 `i18n.locale`）后执行 `/bp reload` 即可生效。背包界面的标题与消息会随语言设置动态更新；已打开的老界面会在下次操作时重建为新语言标题，且物品内容不丢失。
+
+### 自定义语言文件
+
+如需添加未内置的语言（如日语）：
+
+1. 在 `plugins/FloydBackpack/language/` 目录下参照内置 `en.yml` / `zh_cn.yml` 的结构与键名，新建并翻译 YAML 文件（如 `language/ja.yml`），须保持相同的 YAML 结构与键名
+2. 修改 `config.yml` 的 `i18n.locale: ja`
+3. 执行 `/bp reload` 使新语言生效
+
+> 语言文件必须与内置文件保持相同的 YAML 结构和键名，否则插件可能无法正确加载。默认回退文案为英文；中文文本只应写在各语言文件里。
+
+## PlaceholderAPI
+
+安装 PlaceholderAPI 后可使用以下变量：
+
+| 变量 | 描述 |
+|------|------|
+| `%floydbackpack_used%` | 已使用格数 |
+| `%floydbackpack_max%` | 当前总容量（格） |
+| `%floydbackpack_free%` | 剩余空余格数 |
+| `%floydbackpack_level%` | 当前背包等级 |
+
 ## 使用须知
 
 1. **清空背包是不可逆操作**，开启二次确认的情况下务必确认后再执行
-2. **控制台无法执行任何背包命令**
+2. 玩家专属命令（open / clear / upgrade）不能用控制台执行；管理命令可由控制台执行
 3. Floyd-Core 已作为 Maven 依赖内嵌在插件中，无需额外安装
 4. 背包工具物品无法存入背包界面，这是为了防止误存导致无法打开背包
 5. 切换语言后需执行 `/bp reload` 使新语言设置生效
 6. 修改 `database.*` 配置后需**重启服务器**（数据库连接池不会热重载）
+7. 使用 MySQL / PostgreSQL 时可在多服共用同一数据库，`@Version` 乐观锁可避免并发写入互相覆盖
+8. 建议定期备份数据库（或 SQLite 文件）

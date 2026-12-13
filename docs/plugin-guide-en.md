@@ -2,17 +2,20 @@
 
 ## Overview
 
-Floyd-Backpack is a PaperMC server backpack plugin that provides each player with an independent 54-slot storage space. The plugin is developed based on the Floyd-Core framework and supports data persistence, internationalization, quick backpack access via tool items, and secondary confirmation to prevent accidental operations.
+Floyd-Backpack is a PaperMC server backpack plugin that gives each player a personal, paged backpack with upgradeable capacity. It is developed on the Floyd-Core framework, stores data in a database (SQLite / MySQL / PostgreSQL), and supports cross-server optimistic locking, legacy JSON migration, periodic auto-save, full internationalization (English / Simplified Chinese / Traditional Chinese), paid capacity upgrades via the Vault economy, and PlaceholderAPI placeholders.
 
 ## Features
 
-- **54-Slot Backpack**: Each player has independent double-chest capacity storage space, isolated by UUID
-- **Backpack Tool**: Players automatically receive a tool item (Eye of Ender) when joining or respawning; right-click to open the backpack; to prevent accidental operations, the tool item cannot be stored in the backpack
-- **Data Persistence**: Stored in a database (SQLite / MySQL / PostgreSQL); written on quit, periodically auto-saved, and batch-saved on server shutdown, with automatic migration of legacy JSON data
-- **Clear Function**: One-click backpack clearing with secondary confirmation mechanism and configurable timeout
-- **Internationalization**: Built-in English and Simplified Chinese, switchable via configuration file; backpack title updates dynamically with language
-- **Hot Reload**: Supports reloading configuration without restarting the server
-- **Thread Safety**: Backpack data uses `ReentrantLock` to ensure thread safety
+- **Paged backpack**: A global slot array (max 516 slots) rendered as pages of 45 storage slots + a 9-slot navigation bar (Previous / Next / Sort / Deposit All / Withdraw All / Help / Upgrade / Return / page info), isolated by UUID
+- **Upgradeable capacity**: Level → capacity is driven by the `upgrade.levels` list (default 10 levels: 15, 25, 35, 53, 65, 73, 128, 156, 256, 516 slots); upgrade costs are configured in `upgrade.costs` and charged through the Vault economy. The number of entries in `upgrade.levels` defines the max level, and the last entry is the capacity cap.
+- **Database storage**: SQLite (single server) / MySQL / PostgreSQL (cross-server). Tables are created automatically on first start; `@Version` optimistic locking ensures two servers writing the same player do not overwrite each other (the later writer discards its change and logs a warning)
+- **Auto-save & safe shutdown**: Dirty backpacks are periodically persisted; on quit/shutdown pending async saves are awaited before flushing, so a delayed save cannot overwrite newer data
+- **Legacy data migration**: On first start legacy `backpack/*.json` files can be imported automatically (archived to `backpack-legacy-<timestamp>/`); also runnable manually via `/bp migrate`
+- **Clear function**: One-click clearing with a secondary confirmation mechanism and a configurable timeout
+- **Internationalization**: Built-in English / Simplified Chinese / Traditional Chinese; more languages can be added
+- **PlaceholderAPI**: Exposes used / max / free slots and current level
+- **Hot reload**: Reload configuration without restarting the server (`database.*` requires a restart)
+- **Thread safety**: Each backpack instance holds a `ReentrantLock` guarding its in-memory item array
 
 ## Commands
 
@@ -23,11 +26,15 @@ Floyd-Backpack is a PaperMC server backpack plugin that provides each player wit
 | `/backpack clear` | - | `floydbackpack.clear` | Clear backpack (requires secondary confirmation) |
 | `/backpack clear confirm` | - | `floydbackpack.clear` | Confirm backpack clearing |
 | `/backpack clear cancel` | - | `floydbackpack.clear` | Cancel clearing |
-| `/backpack reload` | - | `floydbackpack.reload` | Reload configuration |
-| `/backpack help` | - | `floydbackpack.help` | Display help information |
+| `/backpack upgrade` | - | `floydbackpack.upgrade` | Upgrade backpack capacity (opens confirmation GUI) |
+| `/backpack set-level <player> <level>` | - | `floydbackpack.admin` | Set a player's backpack level (admin) |
+| `/backpack save-all` | - | `floydbackpack.saveall` | Immediately flush all backpack data to the database |
 | `/backpack migrate [--dry-run] [--force]` | - | `floydbackpack.migrate` | Import legacy JSON backpack data into the database |
+| `/backpack reload` | - | `floydbackpack.reload` | Reload configuration |
+| `/backpack version` | - | `floydbackpack.version` | Show version information |
+| `/backpack help` | - | `floydbackpack.help` | Display help information |
 
-> Console cannot execute backpack-related commands.
+> Player-only commands (`open` / `clear` / `upgrade`) cannot be run from the console. Admin commands (`save-all`, `migrate`, `set-level`, `reload`, `version`, `help`) may be run from the console.
 
 ### Usage Examples
 
@@ -35,23 +42,23 @@ Floyd-Backpack is a PaperMC server backpack plugin that provides each player wit
 # Open backpack
 /bp
 
-# Or full command
-/backpack
+# Upgrade backpack (opens confirmation GUI)
+/bp upgrade
 
 # Clear backpack (triggers secondary confirmation)
 /bp clear
-
-# Confirm clearing (irreversible operation)
 /bp clear confirm
-
-# Cancel clearing
 /bp clear cancel
+
+# Force-flush all data to the database
+/bp save-all
+
+# Preview a legacy data import, then import for real
+/bp migrate --dry-run
+/bp migrate
 
 # Reload configuration
 /bp reload
-
-# View help
-/bp help
 ```
 
 ### Clear Operation Flow
@@ -67,18 +74,25 @@ Floyd-Backpack is a PaperMC server backpack plugin that provides each player wit
 |---------|--------|------|
 | `floydbackpack.open` | `true` (everyone) | Allows players to open backpack |
 | `floydbackpack.clear` | `op` (administrators) | Allows players to clear backpack |
-| `floydbackpack.reload` | `op` (administrators) | Allows reloading configuration |
+| `floydbackpack.upgrade` | `true` (everyone) | Allows players to upgrade backpack |
 | `floydbackpack.help` | `true` (everyone) | Display help information |
+| `floydbackpack.version` | `true` (everyone) | Show version information |
+| `floydbackpack.admin` | `op` (administrators) | Admin commands (e.g. `set-level`) |
+| `floydbackpack.saveall` | `op` (administrators) | Force-flush all backpack data |
+| `floydbackpack.migrate` | `op` (administrators) | Import legacy JSON data |
+| `floydbackpack.reload` | `op` (administrators) | Allows reloading configuration |
 
-## Backpack Tool
+## Backpack & Upgrade
 
-When players join the server or respawn, if there is no tool item in their inventory, they will automatically receive an **Eye of Ender** as the backpack tool.
+- The backpack GUI shows 45 storage slots per page plus a bottom navigation bar; locked slots (beyond the current level's capacity) are displayed as glass panes.
+- Capacity per level comes from `upgrade.levels`; upgrade prices come from `upgrade.costs` (one price per upgrade step, so `costs` length = number of levels − 1).
+- Clicking **Upgrade** (bottom-right) opens a confirmation GUI showing the next level's capacity and cost; confirming deducts coins via **Vault** and expands storage. Items that no longer fit after a capacity change are kept in an overflow area instead of being dropped.
+- Vault is required for paid upgrades. If no economy is available, upgrades are unavailable.
 
-- **Acquisition Method**: Automatically issued when players join/respawn
-- **Usage Method**: Right-click while holding the tool item to open the backpack
-- **Lock Protection**: The tool item **cannot** be placed into the backpack interface through clicking, dragging, Shift-moving, or hotkeys, preventing accidental storage
-- **Recognition Mechanism**: Identified via `PersistentDataContainer` tags, supporting multi-language environments; also maintains backward-compatible recognition based on item type and enchantments
-- **Alternative Method**: Can also use `/bp` command to open the backpack
+## Opening the Backpack & Tool
+
+- Use `/bp` (or `/backpack`), or a server menu button that runs the command.
+- Legacy backpack tool items (an Eye of Ender tagged via `PersistentDataContainer`) are still recognized — right-click to open — and **cannot** be stored inside the backpack (clicking, dragging, Shift-moving or hotkey-swapping them into it is blocked), preventing accidental loss of the opener.
 
 ## Configuration
 
@@ -89,18 +103,55 @@ Configuration file location: `plugins/FloydBackpack/config.yml`.
 ```yaml
 logging:
   file:
-    enable: true       # Whether to enable file logging
-  level: INFO          # Log level
-
+    enable: true         # Whether to enable file logging
+  level: INFO            # Log level
 command:
   backpack:
     clear:
-      enable: true         # Whether to enable backpack clear command
-      need-confirm: true   # Whether secondary confirmation is required before clearing
-      confirm-interval: 30000  # Secondary confirmation timeout (milliseconds)
-
+      enable: true           # Whether to enable the /bp clear command
+      need-confirm: true     # Whether secondary confirmation is required before clearing
+      confirm-interval: 5000 # Secondary confirmation timeout (milliseconds)
 i18n:
-  locale: en           # Language setting, options: en / zh_cn
+  locale: zh_cn          # Language setting: en / zh_cn / zh_tw
+database:
+  type: SQLITE           # Storage backend: SQLITE (single) / MYSQL / PGSQL (cross-server)
+  host: 127.0.0.1        # MYSQL / PGSQL only
+  port: 3306
+  name: floyd_backpack   # SQLITE: file name under the data folder (no .db suffix)
+  user: root
+  password: ''
+  jdbc-properties: ''    # Extra JDBC connection properties, key=value joined by &
+  pool-size: 10          # Connection pool size (SQLite is forced to 1)
+  migrate-legacy-files: true  # Import legacy backpack/*.json on startup
+autosave:
+  enable: true           # Whether to enable periodic auto-save
+  interval: 300000       # Auto-save interval (milliseconds, minimum 1000)
+upgrade:
+  enabled: true
+  levels:                # Slots per level; length = max level, last entry = capacity cap
+    - 15
+    - 25
+    - 35
+    - 53
+    - 65
+    - 73
+    - 128
+    - 156
+    - 256
+    - 516
+  costs:                 # Cost to upgrade from L(index+1) to L(index+2)
+    - 5000
+    - 16000
+    - 46000
+    - 51000
+    - 58000
+    - 67500
+    - 71200
+    - 184000
+    - 292000
+  placeholder-item:
+    material: GRAY_STAINED_GLASS_PANE
+    next-level-material: LIME_STAINED_GLASS_PANE
 ```
 
 ### Configuration Item Descriptions
@@ -111,8 +162,17 @@ i18n:
 | `logging.level` | string | `INFO` | Log output level |
 | `command.backpack.clear.enable` | boolean | `true` | Whether to enable `/bp clear` command |
 | `command.backpack.clear.need-confirm` | boolean | `true` | Whether secondary confirmation is required before clearing backpack |
-| `command.backpack.clear.confirm-interval` | long | `30000` | Timeout for secondary confirmation (milliseconds) |
-| `i18n.locale` | string | `en` | Language locale setting |
+| `command.backpack.clear.confirm-interval` | long | `5000` | Timeout for secondary confirmation (milliseconds) |
+| `i18n.locale` | string | `zh_cn` | Language locale (`en` / `zh_cn` / `zh_tw`) |
+| `database.type` | string | `SQLITE` | Storage backend (`SQLITE` / `MYSQL` / `PGSQL`) |
+| `database.*` | - | - | host / port / name / user / password / jdbc-properties / pool-size / migrate-legacy-files |
+| `autosave.enable` | boolean | `true` | Enable periodic auto-save |
+| `autosave.interval` | long | `300000` | Auto-save interval (ms, min 1000) |
+| `upgrade.enabled` | boolean | `true` | Enable the upgrade feature |
+| `upgrade.levels` | list<int> | `15,25,...,516` | Slots per level (length = max level, last = cap) |
+| `upgrade.costs` | list<long> | `5000,...,292000` | Upgrade cost per step |
+| `upgrade.placeholder-item.material` | string | `GRAY_STAINED_GLASS_PANE` | Locked-slot placeholder material |
+| `upgrade.placeholder-item.next-level-material` | string | `LIME_STAINED_GLASS_PANE` | Next-level placeholder material |
 
 ### Hot Reload
 
@@ -122,68 +182,7 @@ After modifying the configuration file, there is no need to restart the server. 
 /bp reload
 ```
 
-## Internationalization
-
-The plugin includes two built-in language files:
-
-| Language | Filename | Config Value |
-|------|--------|--------|
-| English | `language/en.yml` | `en` |
-| Simplified Chinese | `language/zh_cn.yml` | `zh_cn` |
-
-Execute `/bp reload` after switching languages to take effect. The backpack interface title will dynamically update with the language setting. Old interfaces that are already open will be rebuilt with the new language title on next operation, without losing item contents.
-
-### Custom Language Files
-
-To add languages not built-in (such as Japanese), you can manually create language files:
-
-1. Create a new YAML file in the `plugins/FloydBackpack/language/` directory (create the directory manually if it doesn't exist)
-2. Refer to the structure of built-in language files and translate all message keys. For example, create a Japanese file `language/ja.yml`:
-
-```yaml
-command:
-  backpack:
-    console-not-allowed: "§cコンソールからこのコマンドを実行できません。"
-    reload:
-      start: "§a設定を再読み込み中..."
-      success: "§a再読み込みが完了しました ({0}ms)。"
-      failure: "§c再読み込みに失敗しました。コンソールを確認してください。"
-    help:
-      line1: "§b[Floyd-Backpack] §a§lヘルプ"
-      line2: "§6§n>> コマンド"
-      line3: "§3/bp open §e- §7バックパックを開く"
-      line4: "§3/bp clear §e- §7バックパックを空にする"
-      line5: "§3/bp reload §e- §7設定を再読み込み"
-      line6: "§e詳細: §f§nhttps://github.com/codeNoob2281/Floyd-Backpack"
-    clear:
-      feature-disabled: "§cバックパックを空にする機能は無効です。"
-      pending-operation-exists: "§e保留中の確認操作があります。続行してください。"
-      confirm-delete: "§6バックパックを空にしてもよろしいですか？この操作は元に戻せません。"
-      confirm-timeout: "§9残り {0} 秒以内に確認してください。"
-      no-active-operation: "§e有効な確認操作がありません。"
-      operation-cancelled: "§eバックパックを空にする操作はキャンセルされました。"
-      cleared: "§aバックパックを空にしました。§c{0}§a 個のアイテムを削除。"
-      tip-confirm: "§6確認するには §c/bp clear confirm §6を入力"
-      tip-cancel: "§6キャンセルするには §c/bp clear cancel §6を入力"
-      operation-expired: "§e[Floyd-Backpack] §6前回の操作は期限切れです。"
-chest-ui:
-  backpack-title: "§6{0}のバックパック"
-backpack-tool:
-  item-name: "§b[Floyd-Backpack]§6 右クリックでバックパックを開く"
-  lore-line1: "§aこのアイテムを持って右クリックでバックパックを開く"
-  lore-line2: "§aまたは /bp コマンドを使用"
-```
-
-3. Modify the language configuration in `config.yml`:
-
-```yaml
-i18n:
-  locale: ja
-```
-
-4. Execute `/bp reload` to make the new language effective
-
-> Language files must maintain the same YAML structure and key names as built-in files, otherwise the plugin may fail to load correctly. If the plugin cannot automatically read external language files, place the file in the source code `src/main/resources/language/` directory and rebuild.
+> Most settings (clear, i18n, autosave, upgrade) reload live. **`database.*` changes require a server restart.**
 
 ## Data Storage
 
@@ -288,11 +287,46 @@ You can also run it manually:
 - SQLite: copy `plugins/FloydBackpack/floyd_backpack.db` regularly (run `/bp save-all` first)
 - MySQL / PostgreSQL: dump the `floyd_backpack` and `floyd_backpack_item` tables with `mysqldump` / `pg_dump`
 
+## Internationalization
+
+The plugin includes three built-in language files:
+
+| Language | Filename | Config Value |
+|------|--------|--------|
+| English | `language/en.yml` | `en` |
+| Simplified Chinese | `language/zh_cn.yml` | `zh_cn` |
+| Traditional Chinese | `language/zh_tw.yml` | `zh_tw` |
+
+Switch languages by setting `i18n.locale` and running `/bp reload`. The backpack title and messages update dynamically; an already-open interface is rebuilt with the new language on the next operation without losing item contents.
+
+### Custom Language Files
+
+To add a language that is not built in (e.g. Japanese):
+
+1. Create a YAML file in `plugins/FloydBackpack/language/` (e.g. `language/ja.yml`), mirroring the structure and keys of the built-in `en.yml` / `zh_cn.yml`
+2. Set `i18n.locale: ja` in `config.yml`
+3. Run `/bp reload`
+
+> Custom language files must keep the same YAML structure and key names as the built-in files, otherwise they may fail to load. The default fallback message text is English; put localized text only in the locale files.
+
+## PlaceholderAPI
+
+When PlaceholderAPI is installed, the following placeholders are available:
+
+| Placeholder | Description |
+|------|------|
+| `%floydbackpack_used%` | Used slots |
+| `%floydbackpack_max%` | Total capacity (slots) |
+| `%floydbackpack_free%` | Free slots |
+| `%floydbackpack_level%` | Current backpack level |
+
 ## Usage Notes
 
 1. **Clearing the backpack is an irreversible operation**; with secondary confirmation enabled, be sure to confirm before executing
-2. **Console cannot execute any backpack commands**
+2. Player-only commands (`open` / `clear` / `upgrade`) cannot be executed from the console; admin commands can be
 3. Floyd-Core is embedded in the plugin as a Maven dependency, no additional installation required
 4. Backpack tool items cannot be stored in the backpack interface; this prevents accidental storage that would make it impossible to open the backpack
 5. After switching languages, execute `/bp reload` to make the new language settings effective
 6. Changing `database.*` requires a **server restart** (the connection pool is not hot-reloaded)
+7. With MySQL / PostgreSQL the plugin can share one database across servers; the `@Version` lock prevents concurrent writes from silently overwriting each other
+8. It is recommended to back up the database (or the SQLite file) regularly
