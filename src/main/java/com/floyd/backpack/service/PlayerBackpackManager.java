@@ -143,6 +143,8 @@ public class PlayerBackpackManager implements InitializingBean, DisposableBean {
                     if (!backpack.isDirty()) {
                         continue;
                     }
+                    // 打开视图里的最新改动先同步回存储数组，避免点击事件里读到旧视图导致漏存
+                    backpack.syncFromOpenView();
                     snapshots.put(uuid, backpackStateCodec.toSnapshot(backpack));
                     owners.put(uuid, backpack);
                     backpack.clearDirty();
@@ -307,6 +309,7 @@ public class PlayerBackpackManager implements InitializingBean, DisposableBean {
                 }
                 dirtyCount++;
                 if (persist(backpack)) {
+                    backpack.clearDirty();
                     successCount++;
                 } else {
                     failCount++;
@@ -447,6 +450,8 @@ public class PlayerBackpackManager implements InitializingBean, DisposableBean {
      */
     private boolean persist(Backpack backpack) {
         try {
+            // 从当前打开视图同步最新改动后再序列化，保证刚放入、尚未经过翻页/重开的物品也能入库
+            backpack.syncFromOpenView();
             return persistSnapshot(backpack, backpackStateCodec.toSnapshot(backpack));
         } catch (Exception e) {
             logger.error("Failed to save backpack data for player [{}]", backpack.getPlayerName(), e);

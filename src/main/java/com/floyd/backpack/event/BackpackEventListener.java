@@ -295,19 +295,17 @@ public class BackpackEventListener implements Listener {
     }
 
     /**
-     * 监听背包内物品变更事件（点击）。
-     * 使用 MONITOR 优先级 + ignoreCancelled = true，确保仅在发生未被取消的物品变更时标记脏数据。
-     * 相比监听 onInventoryClose，此方式：
-     * 1. 避免仅打开查看未做修改时的无意义写盘
-     * 2. 确保长时间打开背包期间发生的修改能被定时任务捕获保存
+     * 监听背包内物品变更（点击），标记脏数据并把最新内容同步回存储数组。
+     * <p>
+     * 用 MONITOR + ignoreCancelled = true，仅在真正发生未被取消的改动时触发，避免“仅查看”也写库。
+     * 注意：{@code InventoryClickEvent} 期间视图还是改动前的状态，真正的变化在事件之后才落到视图，
+     * 所以这里不能同步读视图（会同步到旧内容），而是置脏后延迟一 tick 再同步。
      */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBackpackModify(InventoryClickEvent event) {
         if (event.getWhoClicked() instanceof Player player
                 && playerBackpackManager.isBackpackInventory(player, event.getInventory())) {
-            Backpack backpack = playerBackpackManager.getBackpack(player);
-            backpack.syncFromView(event.getInventory());
-            backpack.markDirty();
+            markBackpackChanged(player);
         }
     }
 
@@ -318,10 +316,21 @@ public class BackpackEventListener implements Listener {
     public void onBackpackModifyDrag(InventoryDragEvent event) {
         if (event.getWhoClicked() instanceof Player player
                 && playerBackpackManager.isBackpackInventory(player, event.getInventory())) {
-            Backpack backpack = playerBackpackManager.getBackpack(player);
-            backpack.syncFromView(event.getInventory());
-            backpack.markDirty();
+            markBackpackChanged(player);
         }
+    }
+
+    /**
+     * 背包内容发生变化的统一处理：立即置脏，并把视图同步延后到下一 tick。
+     * <p>
+     * 点击/拖拽事件触发时视图尚未更新，本 tick 读视图只能拿到旧内容；延迟一 tick 再
+     * {@link Backpack#syncFromOpenView()} 可让实时读取（占位符统计、整理等）拿到最新数据。
+     * 真正的落库前还会再同步一次（见 {@code PlayerBackpackManager#persist}），确保不丢物品。
+     */
+    private void markBackpackChanged(Player player) {
+        Backpack backpack = playerBackpackManager.getBackpack(player);
+        backpack.markDirty();
+        Bukkit.getScheduler().runTask(BackpackPluginAccessor.getPlugin(), backpack::syncFromOpenView);
     }
 
     /**

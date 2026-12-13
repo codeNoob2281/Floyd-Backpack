@@ -315,9 +315,9 @@ public class Backpack implements InventoryHolder {
     }
 
     /**
-     * 将当前页视图中的物品同步回全局存储数组。
+     * 将当前页视图中的物品同步回全局存储数组（仅类内使用）。
      */
-    public void syncFromView(Inventory view) {
+    private void syncFromView(Inventory view) {
         if (view == null) {
             return;
         }
@@ -342,6 +342,18 @@ public class Backpack implements InventoryHolder {
         if (changed) {
             markDirty();
         }
+    }
+
+    /**
+     * 把当前打开视图的内容同步回全局存储数组（无视图时为空操作）。
+     * <p>
+     * 玩家点击放入物品时，{@code InventoryClickEvent} 期间读到的视图仍是「改动前」的状态，
+     * 真正的改动要等事件结束后才落到视图上，所以点击监听里同步不到刚放入的物品。
+     * 持久化前（save-all / 自动保存 / 退出）必须再调用本方法，从此刻已经更新的视图同步一次，
+     * 否则会用旧的存储数组入库，导致新放进去的物品丢失。
+     */
+    public void syncFromOpenView() {
+        syncFromView(this.currentView);
     }
 
     private static boolean sameItem(ItemStack a, ItemStack b) {
