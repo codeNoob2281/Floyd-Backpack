@@ -1,6 +1,15 @@
-# CLAUDE.md
+# AGENTS.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to AI coding agents when working with code in this repository.
+
+## Project rules
+
+Rule files live in `.agents/rules/`. Load the relevant one when its trigger applies:
+
+- [Plugin deployment & debugging](.agents/rules/plugin-deployment.md) — when to build/deploy/test the plugin via the `minecraft-plugin-debug` project skill.
+- [Plugin permission nodes](.agents/rules/plugin-permissions.md) — permission naming rules and the three places a permission must be registered.
+
+Project skills live in `.agents/skills/` (e.g. `.agents/skills/minecraft-plugin-debug/SKILL.md`).
 
 ## Build
 
@@ -42,6 +51,7 @@ To add a new subcommand: create a class extending `AbstractCmdHandler`, annotate
 - Message classes implement `I18nMessageHolder` (marker interface) and define `public static final LocaleMessage` fields via `LocaleMessage.of(key, defaultEnglish)`.
 - Floyd-Core's `I18nMessageProvider` scans all `I18nMessageHolder` implementations at startup and maps keys → locale-specific values from `language/<locale>.yml` files.
 - `LocaleMessage.content(args...)` resolves the message for the current locale (set in `config.yml` → `i18n.locale`).
+- **The default value (2nd arg of `LocaleMessage.of`) must be English, never Chinese.** It is the fallback used when a key is missing from `language/<locale>.yml` (and before the provider initializes); all Chinese text belongs only in `language/zh_cn.yml` / `zh_tw.yml`. The default is rendered through `MessageFormat`, so a literal apostrophe must be doubled (`''`).
 
 ### Backpack entity & inventory lifecycle
 
@@ -76,7 +86,7 @@ To add a new subcommand: create a class extending `AbstractCmdHandler`, annotate
 
 Spring-managed bean (created in `EventRegistry`), registered manually in `FloydBackpackPlugin.initialize()` via `Bukkit.getPluginManager().registerEvents()`.
 
-Handles: `PlayerJoin` (preload backpack data async + welcome), `PlayerQuit` (flush to database), `PlayerInteract` (right-click tool → open backpack), `InventoryClick`/`InventoryDrag` (prevent tool items from entering backpack, nav bar clicks).
+Handles: `PlayerJoin` (preload backpack data async + backpack-only join tip), `PlayerQuit` (flush to database), `PlayerInteract` (right-click tool → open backpack), `InventoryClick`/`InventoryDrag` (prevent tool items from entering backpack, nav bar clicks).
 
 ### Tool item identification (`OpenBackpackTool`)
 

@@ -52,23 +52,23 @@ Search for JDK matching the required version:
 
 ### Step 2 — Load Server Configuration
 
-Check if configuration file exists at `.claude/project-env.json`:
+Check if configuration file exists at `.agents/project-env.json`:
 
 ```bash
-if [ -f ".claude/project-env.json" ]; then
+if [ -f ".agents/project-env.json" ]; then
     # Read server path and jar from JSON
-    MC_SERVER_PATH=$(cat .claude/project-env.json | grep -oP '"path"\s*:\s*"\K[^"]+')
-    MC_SERVER_JAR=$(cat .claude/project-env.json | grep -oP '"jar"\s*:\s*"\K[^"]+')
+    MC_SERVER_PATH=$(cat .agents/project-env.json | grep -oP '"path"\s*:\s*"\K[^"]+')
+    MC_SERVER_JAR=$(cat .agents/project-env.json | grep -oP '"jar"\s*:\s*"\K[^"]+')
 else
     # Copy from example and ask user to configure
-    cp .claude/project-env.json.example .claude/project-env.json
-    echo "请配置 .claude/project-env.json 中的服务器路径"
+    cp .agents/project-env.json.example .agents/project-env.json
+    echo "请配置 .agents/project-env.json 中的服务器路径"
 fi
 ```
 
 **If not configured**, tell the user to:
 
-1. Copy `.claude/project-env.json.example` to `.claude/project-env.json`
+1. Copy `.agents/project-env.json.example` to `.agents/project-env.json`
 2. Update the `server.path` and `server.jar` values
 
 ## Debug Workflow
