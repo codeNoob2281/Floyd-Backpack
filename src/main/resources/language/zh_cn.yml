@@ -12,6 +12,7 @@ command:
       cmd-clear: "§3/bp clear §e- §7清空背包"
       cmd-reload: "§3/bp reload §e- §7重载配置"
       cmd-version: "§3/bp version §e- §7显示版本信息"
+      cmd-migrate: "§3/bp migrate [--dry-run] [--force] §e- §7导入历史 JSON 背包数据"
       more-info: "§e访问 §f§nhttps://github.com/codeNoob2281/Floyd-Backpack§e 获取更多信息。"
     version:
       info: "§b[Floyd-Backpack] §a版本: {0} §7| §a作者: {1}"
@@ -19,6 +20,12 @@ command:
       start: "§a正在保存所有背包数据..."
       success: "§a背包数据已保存，成功: §c{0}§a 个，失败: §c{1}§a 个。"
       no-permission: "§c无保存背包数据权限。"
+    migrate:
+      start: "§a正在导入历史背包数据到数据库..."
+      dry-run: "§e[试运行] 总数: §c{0}§e, 可导入: §a{1}§e, 跳过: §6{2}§e, 失败: §c{3}§e。未做任何修改。"
+      summary: "§a迁移完成。总数: §c{0}§a, 导入: §a{1}§a, 跳过: §6{2}§a, 失败: §c{3}§a。"
+      no-files: "§e未发现历史背包 JSON 文件。"
+      failed: "§c迁移失败，请查看控制台日志。"
     clear:
       feature-disabled: "§c当前未启用清空背包功能"
       pending-operation-exists: "§e当前仍存在一个待确认的操作，请继续执行"

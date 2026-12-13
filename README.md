@@ -12,7 +12,7 @@
 
 - **54 格背包** - 每位玩家拥有独立的双箱容量存储空间
 - **背包工具** - 玩家加入/重生时自动获取工具物品，右键即可打开背包
-- **数据持久化** - 玩家退出时自动保存，服务器关闭时批量持久化
+- **数据持久化** - 数据存数据库（SQLite 单体 / MySQL、PostgreSQL 跨服），退出落库、定时保存、关服批量保存，支持旧 JSON 数据自动迁移
 - **清空功能** - 支持一键清空背包（带二次确认防误操作）
 - **国际化** - 支持英文和简体中文，可动态切换
 - **高性能** - 基于 Spring DI + Floyd-Core 框架，支持并发安全访问
@@ -61,6 +61,9 @@ Floyd-Backpack/
 │   │   ├── injection/         # 依赖注入配置
 │   │   ├── message/           # 国际化消息
 │   │   ├── service/           # 业务逻辑层
+│   │   ├── repository/        # 数据库实体与仓储（背包数据持久化）
+│   │   ├── database/          # 建表与自定义 SQL 字段类型
+│   │   ├── migration/         # 历史 JSON 数据迁移
 │   │   ├── setting/           # 配置属性
 │   │   └── tools/             # 工具物品
 │   └── resources/
@@ -76,7 +79,8 @@ Floyd-Backpack/
 
 - **语言**: Java 21
 - **构建工具**: Maven
-- **核心框架**: Floyd-Core（Maven 依赖，内嵌于插件中）
+- **核心框架**: Floyd-Core（Maven 依赖，内嵌于插件中，提供 Spring DI、命令、i18n、配置、数据库与 ORM）
+- **数据库**: SQLite（单体）/ MySQL / PostgreSQL（跨服），JDBC 驱动经 `plugin.yml` `libraries` 运行时加载
 - **API**: PaperMC API 1.20.6
 - **工具库**: Lombok, Adventure API
 

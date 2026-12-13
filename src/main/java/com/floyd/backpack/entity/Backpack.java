@@ -104,6 +104,14 @@ public class Backpack implements InventoryHolder {
     private int usableSlots;
 
     /**
+     * 数据库中的乐观锁版本号：首次落库为 1，此后每次成功保存 +1。
+     * 内存态与库中值保持一致，用于保存时做版本校验。
+     */
+    @Getter
+    @Setter
+    private long version;
+
+    /**
      * 背包数据同步锁，解决并发访问问题
      */
     @Getter

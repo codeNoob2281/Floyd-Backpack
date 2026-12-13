@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.3.0-SNAPSHOT
+
+### Features
+- 背包数据改为数据库存储：SQLite（单体服务器）/ MySQL / PostgreSQL（跨服共库）
+- 基于 Floyd-Core ORM 持久化：`floyd_backpack` 元数据表 + `floyd_backpack_item` 物品表，首次启动自动建表
+- 跨服一致性：元数据行使用 `@Version` 乐观锁，两服同时写同一玩家时后写入者放弃覆盖并记 warn
+- 退出/关服保存前等待在途异步自动保存，避免延迟 autosave 覆盖新服数据
+- 历史数据迁移：首次启动自动导入旧 `backpack/*.json`，成功后归档到 `backpack-legacy-<时间戳>/`；新增 `/bp migrate [--dry-run] [--force]`
+- 新增数据库配置节（`database.*`）与 `floydbackpack.migrate` 权限
+
+### Refactors
+- 移除文件存储相关代码（JSON 读写、文件损坏备份、`initDataDirs`），`BackpackPluginAccessor` 旧路径方法改名为 `getLegacyBackpackDataPath()` 仅供迁移使用
+- 等级→容量映射抽为 `BackpackLevelConfig`，供管理器与迁移共用
+- JDBC 驱动改为 `plugin.yml` `libraries` 运行时加载，不打进插件 jar
+- 数据库改由 Floyd-Core `@EnableDatabase` 自动装配（`DatabaseManager` 与 ORM Bean 均由框架创建），删除插件内 `DatabaseConfig` 与 `DatabaseSettings`；`database.migrate-legacy-files` 迁到插件 `MigrationSettings`
+
+### Chores
+- 依赖 Floyd-Core 1.0.7（新增 ORM `@Version` 乐观锁与可配置 `DatabaseManager`）
+- 引入 JUnit 5，新增 `LegacyBackpackJsonTest`、`BackpackRepositoryTest`
+- 版本号升级为 1.3.0-SNAPSHOT
+
 ## 1.1.0 (2026-07-19)
 
 ### Features

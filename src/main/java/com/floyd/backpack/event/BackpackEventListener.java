@@ -82,6 +82,12 @@ public class BackpackEventListener implements Listener {
         // 不再自动发放背包工具，背包统一由服务器菜单按钮 / /backpack 打开
         Player player = event.getPlayer();
         logger.info("Player joined, backpack available via menu or /backpack: [{}]", player.getName());
+        // 异步预热背包数据，避免首次打开背包在主线程做数据库查询
+        try {
+            playerBackpackManager.preload(player);
+        } catch (Exception e) {
+            logger.warn("Failed to preload backpack for player [{}]", player.getName(), e);
+        }
         // 进服引导：欢迎消息 + 首次玩家新手提示（延迟1秒发送避开进服刷屏；不自动开菜单/不自动发物品）
         Bukkit.getScheduler().runTaskLater(BackpackPluginAccessor.getPlugin(), () -> {
             player.sendMessage("§6§l欢迎来到 §a鱼乐服务器 §6§l！");
@@ -97,7 +103,7 @@ public class BackpackEventListener implements Listener {
     public void onPlayerQuit(PlayerQuitEvent event) {
         Player player = event.getPlayer();
         logger.info("Player quit detected, saving backpack data for player [{}]", player.getName());
-        boolean res = playerBackpackManager.flushBackpackToFile(player);
+        boolean res = playerBackpackManager.flushBackpack(player);
         if (res) {
             logger.info("Backpack data saved for player [{}]", player.getName());
         } else {

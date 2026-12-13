@@ -2,24 +2,22 @@ package com.floyd.backpack.service;
 
 import com.floyd.backpack.BackpackPluginAccessor;
 import com.floyd.backpack.entity.Backpack;
-import com.floyd.backpack.entity.PlaceHolderItem;
+import com.floyd.backpack.migration.LegacyBackpackImporter;
 import com.floyd.backpack.message.ChestUIMsg;
+import com.floyd.backpack.repository.BackpackRepository;
+import com.floyd.backpack.repository.BackpackSnapshot;
+import com.floyd.backpack.repository.SaveOutcome;
 import com.floyd.backpack.setting.properties.AutosaveSettings;
+import com.floyd.backpack.setting.properties.MigrationSettings;
 import com.floyd.backpack.setting.properties.UpgradeSettings;
-import com.floyd.core.common.util.DateUtil;
-import com.floyd.core.common.util.FileUtil;
-import com.floyd.core.inventory.BukkitItemStackSerializer;
-import com.floyd.core.inventory.ItemStackSerializer;
 import com.floyd.core.logging.ConsoleLoggerFactory;
 import com.floyd.core.logging.Logger;
+import com.floyd.core.inventory.BukkitItemStackSerializer;
+import com.floyd.core.inventory.ItemStackSerializer;
 import com.floyd.core.settings.PluginSettingsManager;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
-import org.bukkit.inventory.ItemStack;
 import org.bukkit.scheduler.BukkitTask;
 import org.jetbrains.annotations.NotNull;
 import org.springframework.beans.factory.DisposableBean;
@@ -27,15 +25,22 @@ import org.springframework.beans.factory.InitializingBean;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
-import java.io.File;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.util.*;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Lock;
 
 /**
+ * 玩家背包管理器：内存缓存 + 数据库持久化。
+ * <p>
+ * 数据存数据库（SQLite 单体 / MySQL、PostgreSQL 跨服），通过 {@link BackpackRepository} 读写，
+ * 乐观锁版本号保存在 {@link Backpack#getVersion()}，保存冲突（另一实例先写）时放弃本次写入，
+ * 下次进服从库重读，避免用陈旧内存态覆盖别人的数据。
+ *
  * @author floyd
  * @date 2026/3/23
  */
@@ -46,6 +51,8 @@ public class PlayerBackpackManager implements InitializingBean, DisposableBean {
 
     private static final Logger logger = ConsoleLoggerFactory.get(PlayerBackpackManager.class);
 
+    private static final long PENDING_SAVE_JOIN_TIMEOUT_SECONDS = 10L;
+
     /**
      * 定时自动保存任务
      */
@@ -53,16 +60,35 @@ public class PlayerBackpackManager implements InitializingBean, DisposableBean {
 
     private final Map<String, Backpack> PLAYER_BACKPACK_MAP = new ConcurrentHashMap<>(INITIAL_BACKPACK_MAP_CAPACITY);
 
-    private final ItemStackSerializer ITEM_STACK_SERIALIZER = new BukkitItemStackSerializer();
+    /**
+     * 进服异步预加载的快照，{@code getBackpack} 在主线程序列化物品时消费
+     */
+    private final Map<String, BackpackSnapshot> PRELOADED_SNAPSHOTS = new ConcurrentHashMap<>(INITIAL_BACKPACK_MAP_CAPACITY);
+
+    /**
+     * 在途异步保存的完成信号，退出/关服时先等待，避免延迟的 autosave 覆盖新服数据
+     */
+    private final Map<String, CompletableFuture<Void>> PENDING_SAVES = new ConcurrentHashMap<>();
+
+    private final ItemStackSerializer itemStackSerializer = new BukkitItemStackSerializer();
 
     @Autowired
     private PluginSettingsManager pluginSettingsManager;
 
-    private Map<Integer, Integer> levelSlotMap = new LinkedHashMap<>();
+    @Autowired
+    private BackpackRepository backpackRepository;
+
+    @Autowired
+    private BackpackStateCodec backpackStateCodec;
+
+    @Autowired
+    private LegacyBackpackImporter legacyBackpackImporter;
+
+    @Autowired
+    private BackpackLevelConfig levelConfig;
 
     @Override
     public void afterPropertiesSet() {
-        loadLevelMapping();
         scheduleAutosaveTask();
     }
 
@@ -76,10 +102,14 @@ public class PlayerBackpackManager implements InitializingBean, DisposableBean {
         scheduleAutosaveTask();
     }
 
+    private boolean isLegacyMigrationEnabled() {
+        return pluginSettingsManager.getProperty(MigrationSettings.MIGRATE_LEGACY_FILES);
+    }
+
     /**
-     * 调度定时自动保存任务。仅保存脏（自上次持久化后发生过修改）的背包，以减少 I/O。
+     * 调度定时自动保存任务。仅保存脏（自上次持久化后发生过修改）的背包。
      * <p>
-     * 序列化在主线程执行（保证 Bukkit 容器线程安全），文件 I/O 在异步线程执行（避免主线程阻塞）。
+     * 序列化在主线程执行（保证 Bukkit 容器线程安全），数据库写入在异步线程执行（避免主线程阻塞）。
      */
     private void scheduleAutosaveTask() {
         Boolean enable = pluginSettingsManager.getProperty(AutosaveSettings.ENABLE);
@@ -88,18 +118,23 @@ public class PlayerBackpackManager implements InitializingBean, DisposableBean {
             return;
         }
         long rawInterval = pluginSettingsManager.getProperty(AutosaveSettings.INTERVAL);
-        // 防御性编程：限制最小自动保存间隔为 1 秒（1000ms），防止配置错误导致服务器卡顿
         long intervalMs = Math.max(1000L, rawInterval);
         if (rawInterval != intervalMs) {
             logger.warn("Autosave interval {}ms is too low, clamped to {}ms (minimum 1000ms)", rawInterval, intervalMs);
         }
         long periodTicks = intervalMs / 50L;
         autosaveTask = Bukkit.getScheduler().runTaskTimer(BackpackPluginAccessor.getPlugin(), () -> {
-            // 第 1 步：主线程安全地序列化脏背包数据快照
-            Map<Backpack, String> snapshots = new HashMap<>();
+            // 第 1 步：主线程安全地序列化脏背包数据快照，并登记在途保存
+            Map<String, BackpackSnapshot> snapshots = new LinkedHashMap<>();
+            Map<String, Backpack> owners = new HashMap<>();
             for (Map.Entry<String, Backpack> entry : PLAYER_BACKPACK_MAP.entrySet()) {
+                String uuid = entry.getKey();
                 Backpack backpack = entry.getValue();
                 if (backpack == null || !backpack.isDirty()) {
+                    continue;
+                }
+                if (PENDING_SAVES.containsKey(uuid)) {
+                    // 上一轮还没写完，跳过本轮，保持 dirty 供下轮重试
                     continue;
                 }
                 Lock lock = backpack.getLock();
@@ -108,7 +143,8 @@ public class PlayerBackpackManager implements InitializingBean, DisposableBean {
                     if (!backpack.isDirty()) {
                         continue;
                     }
-                    snapshots.put(backpack, serializeBackpackToJson(backpack));
+                    snapshots.put(uuid, backpackStateCodec.toSnapshot(backpack));
+                    owners.put(uuid, backpack);
                     backpack.clearDirty();
                 } finally {
                     lock.unlock();
@@ -119,55 +155,41 @@ public class PlayerBackpackManager implements InitializingBean, DisposableBean {
                 return;
             }
 
-            // 第 2 步：异步执行文件 I/O，避免主线程阻塞导致 TPS 下降
-            Bukkit.getScheduler().runTaskAsynchronously(BackpackPluginAccessor.getPlugin(), () -> {
-                int saved = 0;
-                int failed = 0;
-                for (Map.Entry<Backpack, String> entry : snapshots.entrySet()) {
-                    Backpack backpack = entry.getKey();
-                    String json = entry.getValue();
-                    File dataFile = getBackpackDataFile(backpack.getPlayerUuid());
+            // 第 2 步：异步落库
+            for (Map.Entry<String, BackpackSnapshot> entry : snapshots.entrySet()) {
+                String uuid = entry.getKey();
+                BackpackSnapshot snapshot = entry.getValue();
+                Backpack backpack = owners.get(uuid);
+                CompletableFuture<Void> gate = new CompletableFuture<>();
+                PENDING_SAVES.put(uuid, gate);
+                Bukkit.getScheduler().runTaskAsynchronously(BackpackPluginAccessor.getPlugin(), () -> {
                     try {
-                        FileUtil.writeString(dataFile, json, StandardCharsets.UTF_8);
-                        saved++;
-                    } catch (IOException e) {
-                        logger.error("Autosave failed for player [{}]", backpack.getPlayerName(), e);
-                        failed++;
-                        // 写入失败时重新标记为 dirty，以便下次重试
-                        backpack.markDirty();
+                        persistSnapshot(backpack, snapshot);
+                    } finally {
+                        PENDING_SAVES.remove(uuid);
+                        gate.complete(null);
                     }
-                }
-                logger.info("Autosave completed, saved: {}, failed: {}", saved, failed);
-            });
+                });
+            }
         }, periodTicks, periodTicks);
         logger.info("Autosave task scheduled, interval: {}ms ({} ticks)", intervalMs, periodTicks);
     }
 
     /**
-     * 将背包数据序列化为 JSON 字符串。调用方需持有背包锁。
+     * 等待某玩家在途的异步保存结束（最多 {@value #PENDING_SAVE_JOIN_TIMEOUT_SECONDS} 秒）。
      */
-    private String serializeBackpackToJson(Backpack backpack) {
-        JsonObject jsonObject = new JsonObject();
-        jsonObject.addProperty("_level", backpack.getLevel());
-
-        int usableSlots = backpack.getUsableSlots();
-
-        for (int i = 0; i < usableSlots; i++) {
-            ItemStack itemStack = backpack.getStoredItem(i);
-            if (itemStack != null && !PlaceHolderItem.isPlaceholder(itemStack)) {
-                jsonObject.addProperty(String.valueOf(i), ITEM_STACK_SERIALIZER.serialize(itemStack));
-            }
+    private void awaitPendingSave(String uuid) {
+        CompletableFuture<Void> gate = PENDING_SAVES.get(uuid);
+        if (gate == null) {
+            return;
         }
-
-        backpack.getOverflowItems().forEach((slot, base64) ->
-                jsonObject.addProperty(String.valueOf(slot), base64));
-
-        return jsonObject.toString();
+        try {
+            gate.get(PENDING_SAVE_JOIN_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            logger.warn("Timed out waiting for the pending backpack save of [{}]", uuid);
+        }
     }
 
-    /**
-     * 取消定时自动保存任务
-     */
     private void cancelAutosaveTask() {
         if (autosaveTask != null) {
             autosaveTask.cancel();
@@ -175,34 +197,84 @@ public class PlayerBackpackManager implements InitializingBean, DisposableBean {
         }
     }
 
-    /**
-     * 重新加载等级→容量映射（/bp reload 时调用）
-     */
-    public void reloadLevelMapping() {
-        loadLevelMapping();
-    }
-
-    private void loadLevelMapping() {
-        Map<Integer, Integer> newMap = new LinkedHashMap<>();
-        List<Integer> perLevelSlots = pluginSettingsManager.getProperty(UpgradeSettings.LEVELS);
-        for (int i = 0; i < perLevelSlots.size(); i++) {
-            newMap.put(i + 1, perLevelSlots.get(i));
-        }
-        this.levelSlotMap = newMap;
-        logger.info("Level mapping loaded: {}", levelSlotMap);
-    }
-
     public int getMaxLevel() {
-        return pluginSettingsManager.getProperty(UpgradeSettings.MAX_LEVEL);
+        return levelConfig.getMaxLevel();
     }
 
     public int getUsableSlots(int level) {
-        Integer usableSlots = levelSlotMap.getOrDefault(level, level * 9);
-        return Math.min(pluginSettingsManager.getProperty(UpgradeSettings.MAX_SLOTS), usableSlots);
+        return levelConfig.getUsableSlots(level);
     }
 
     public @NotNull Backpack getBackpack(Player player) {
-        return PLAYER_BACKPACK_MAP.computeIfAbsent(getUuid(player), uuid -> createBackpack(player));
+        String uuid = getUuid(player);
+        Backpack existing = PLAYER_BACKPACK_MAP.get(uuid);
+        if (existing != null) {
+            return existing;
+        }
+        return PLAYER_BACKPACK_MAP.computeIfAbsent(uuid, key -> createBackpack(player));
+    }
+
+    /**
+     * 玩家进服后异步预加载其背包快照，避免首次打开背包在主线程做 JDBC。
+     * <p>
+     * 若库中无记录但存在历史 JSON 文件，则在此处懒导入，防止启动扫描未完成时用空背包覆盖旧数据。
+     *
+     * @param player 玩家
+     */
+    public void preload(Player player) {
+        String uuid = getUuid(player);
+        Bukkit.getScheduler().runTaskAsynchronously(BackpackPluginAccessor.getPlugin(), () -> {
+            try {
+                BackpackSnapshot snapshot = loadOrImport(uuid);
+                if (snapshot != null) {
+                    PRELOADED_SNAPSHOTS.put(uuid, snapshot);
+                }
+            } catch (Exception e) {
+                logger.error("Failed to preload backpack for player [" + player.getName() + "]", e);
+            }
+        });
+    }
+
+    /**
+     * 读取快照；库中无记录且存在旧文件时懒导入后重读。
+     *
+     * @param uuid 玩家 UUID 字符串
+     * @return 快照，或 {@code null} 表示无数据
+     */
+    private BackpackSnapshot loadOrImport(String uuid) {
+        Optional<BackpackSnapshot> loaded = backpackRepository.load(uuid);
+        if (loaded.isPresent()) {
+            return loaded.get();
+        }
+        if (isLegacyMigrationEnabled() && legacyBackpackImporter.hasLegacyFile(uuid)) {
+            if (legacyBackpackImporter.importOne(uuid)) {
+                return backpackRepository.load(uuid).orElse(null);
+            }
+        }
+        return null;
+    }
+
+    private Backpack createBackpack(Player player) {
+        String uuid = getUuid(player);
+        BackpackSnapshot snapshot = PRELOADED_SNAPSHOTS.remove(uuid);
+        if (snapshot == null) {
+            snapshot = loadOrImport(uuid);
+        }
+        int level = snapshot == null ? 1 : snapshot.level();
+
+        int usableSlots = getUsableSlots(level);
+        int nextLevelUsableSlots = level >= getMaxLevel() ? usableSlots : getUsableSlots(level + 1);
+        String placeholderMat = pluginSettingsManager.getProperty(UpgradeSettings.PLACEHOLDER_MATERIAL);
+        String placeholderName = ChestUIMsg.PLACEHOLDER_LOCKED_SLOT_NAME.content();
+        String nextLevelMat = pluginSettingsManager.getProperty(UpgradeSettings.PLACEHOLDER_NEXT_LEVEL_MATERIAL);
+        String nextLevelName = ChestUIMsg.PLACEHOLDER_NEXT_LEVEL_SLOT_NAME.content();
+
+        Backpack backpack = new Backpack(player, level, usableSlots,
+                placeholderMat, placeholderName, nextLevelMat, nextLevelName, nextLevelUsableSlots);
+        if (snapshot != null) {
+            backpackStateCodec.fill(backpack, snapshot);
+        }
+        return backpack;
     }
 
     public AutosaveResult saveAllBackpack() {
@@ -210,7 +282,7 @@ public class PlayerBackpackManager implements InitializingBean, DisposableBean {
     }
 
     /**
-     * 保存所有背包数据到磁盘
+     * 保存所有背包数据到数据库
      *
      * @param force 是否强制保存所有背包（无视 dirty 标记）。关服/重载时应传入 true，
      *              避免玩家打开中的背包因未标记 dirty 而丢失数据
@@ -220,25 +292,27 @@ public class PlayerBackpackManager implements InitializingBean, DisposableBean {
         int dirtyCount = 0;
         int successCount = 0;
         int failCount = 0;
-        for (String uuid : PLAYER_BACKPACK_MAP.keySet()) {
-            Backpack backpack = PLAYER_BACKPACK_MAP.get(uuid);
-            if (backpack != null) {
-                Lock lock = backpack.getLock();
-                lock.lock();
-                try {
-                    if (!force && !backpack.isDirty()) {
-                        continue;
-                    }
-                    dirtyCount++;
-                    if (writeBackpackDataToFile(backpack)) {
-                        backpack.clearDirty();
-                        successCount++;
-                    } else {
-                        failCount++;
-                    }
-                } finally {
-                    lock.unlock();
+        for (Map.Entry<String, Backpack> entry : PLAYER_BACKPACK_MAP.entrySet()) {
+            String uuid = entry.getKey();
+            Backpack backpack = entry.getValue();
+            if (backpack == null) {
+                continue;
+            }
+            awaitPendingSave(uuid);
+            Lock lock = backpack.getLock();
+            lock.lock();
+            try {
+                if (!force && !backpack.isDirty()) {
+                    continue;
                 }
+                dirtyCount++;
+                if (persist(backpack)) {
+                    successCount++;
+                } else {
+                    failCount++;
+                }
+            } finally {
+                lock.unlock();
             }
         }
         logger.info("All player backpack data saved, force: {}, count: {}, success: {}, failed: {}",
@@ -263,19 +337,24 @@ public class PlayerBackpackManager implements InitializingBean, DisposableBean {
         }
     }
 
-    public boolean flushBackpackToFile(Player player) {
+    /**
+     * 玩家退出时落库并从缓存移除。乐观锁冲突时也移除缓存（下次进服从库重读）。
+     *
+     * @param player 玩家
+     * @return 是否成功写入（冲突视为成功，因为不覆盖别人的数据是本意）
+     */
+    public boolean flushBackpack(Player player) {
         String uuid = getUuid(player);
         Backpack backpack = PLAYER_BACKPACK_MAP.get(uuid);
         if (backpack == null) {
             return true;
         }
+        awaitPendingSave(uuid);
         Lock lock = backpack.getLock();
         lock.lock();
         try {
-            boolean res = writeBackpackDataToFile(backpack);
-            if (res) {
-                PLAYER_BACKPACK_MAP.remove(uuid);
-            }
+            boolean res = persist(backpack);
+            PLAYER_BACKPACK_MAP.remove(uuid);
             return res;
         } finally {
             lock.unlock();
@@ -295,7 +374,7 @@ public class PlayerBackpackManager implements InitializingBean, DisposableBean {
      * 索引 = currentLevel - 1。超过费用表范围视为 0（已满级由调用方拦截）。
      */
     public long getUpgradeCost(int currentLevel) {
-        List<Long> costs = pluginSettingsManager.getProperty(UpgradeSettings.UPGRADE_COSTS);
+        java.util.List<Long> costs = pluginSettingsManager.getProperty(UpgradeSettings.UPGRADE_COSTS);
         int idx = currentLevel - 1;
         if (idx < 0 || idx >= costs.size()) {
             return 0;
@@ -310,16 +389,17 @@ public class PlayerBackpackManager implements InitializingBean, DisposableBean {
         Lock lock = backpack.getLock();
         lock.lock();
         try {
-            writeBackpackDataToFile(backpack);
+            // 先落库一次，保证后续对溢出物品的调整基于已持久化的状态
+            persist(backpack);
 
             int oldUsableSlots = backpack.getUsableSlots();
 
             if (newUsableSlots < oldUsableSlots) {
                 // 降级：将超出新容量的物品移至溢出映射
                 for (int i = newUsableSlots; i < oldUsableSlots; i++) {
-                    ItemStack item = backpack.getStoredItem(i);
-                    if (item != null && !PlaceHolderItem.isPlaceholder(item)) {
-                        backpack.getOverflowItems().put(i, ITEM_STACK_SERIALIZER.serialize(item));
+                    org.bukkit.inventory.ItemStack item = backpack.getStoredItem(i);
+                    if (item != null && !com.floyd.backpack.entity.PlaceHolderItem.isPlaceholder(item)) {
+                        backpack.getOverflowItems().put(i, serializeItem(item));
                         backpack.setStoredItem(i, null);
                     }
                 }
@@ -330,7 +410,6 @@ public class PlayerBackpackManager implements InitializingBean, DisposableBean {
             backpack.setNextLevelUsableSlots(
                     newLevel >= getMaxLevel() ? newUsableSlots : getUsableSlots(newLevel + 1));
 
-            // 写盘 setUpgrade 内部已 markDirty 一次；此处显式再脏一次，防两种写盘间的并发修改丢失
             backpack.markDirty();
 
             if (newUsableSlots > oldUsableSlots) {
@@ -338,7 +417,7 @@ public class PlayerBackpackManager implements InitializingBean, DisposableBean {
                 Map<Integer, String> overflow = backpack.getOverflowItems();
                 overflow.entrySet().removeIf(entry -> {
                     if (entry.getKey() < newUsableSlots) {
-                        ItemStack item = ITEM_STACK_SERIALIZER.deserialize(entry.getValue());
+                        org.bukkit.inventory.ItemStack item = deserializeItem(entry.getValue());
                         if (item != null) {
                             backpack.setStoredItem(entry.getKey(), item);
                         }
@@ -352,103 +431,64 @@ public class PlayerBackpackManager implements InitializingBean, DisposableBean {
         }
     }
 
-    private boolean writeBackpackDataToFile(Backpack backpack) {
-        if (backpack == null) {
-            return false;
-        }
-
-        File dataFile = getBackpackDataFile(backpack.getPlayerUuid());
-        try {
-            FileUtil.writeString(dataFile, serializeBackpackToJson(backpack), StandardCharsets.UTF_8);
-            return true;
-        } catch (IOException e) {
-            logger.error("Failed to save backpack data for player [{}]", backpack.getPlayerName(), e);
-            return false;
-        }
+    private String serializeItem(org.bukkit.inventory.ItemStack item) {
+        return itemStackSerializer.serialize(item);
     }
 
-    private Backpack createBackpack(Player player) {
-        int level = 1;
-        File backpackDataFile = getBackpackDataFile(getUuid(player));
+    private org.bukkit.inventory.ItemStack deserializeItem(String base64) {
+        return itemStackSerializer.deserialize(base64);
+    }
 
-        // 首次读取：从 JSON 获取 _level
-        if (backpackDataFile.exists()) {
-            try {
-                String json = FileUtil.readString(backpackDataFile, StandardCharsets.UTF_8);
-                JsonElement jsonElement = JsonParser.parseString(json);
-                if (jsonElement.isJsonObject()) {
-                    JsonElement levelElem = jsonElement.getAsJsonObject().get("_level");
-                    if (levelElem != null && levelElem.isJsonPrimitive()) {
-                        level = levelElem.getAsInt();
-                    }
-                }
-            } catch (Exception e) {
-                logger.warn("Failed to read level from backpack data for player [{}], using default level 1", player.getName());
-            }
-        }
-
-        int usableSlots = getUsableSlots(level);
-        int nextLevelUsableSlots = level >= getMaxLevel() ? usableSlots : getUsableSlots(level + 1);
-        String placeholderMat = pluginSettingsManager.getProperty(UpgradeSettings.PLACEHOLDER_MATERIAL);
-        String placeholderName = ChestUIMsg.PLACEHOLDER_LOCKED_SLOT_NAME.content();
-        String nextLevelMat = pluginSettingsManager.getProperty(UpgradeSettings.PLACEHOLDER_NEXT_LEVEL_MATERIAL);
-        String nextLevelName = ChestUIMsg.PLACEHOLDER_NEXT_LEVEL_SLOT_NAME.content();
-        Backpack backpack = new Backpack(player, level, usableSlots,
-                placeholderMat, placeholderName, nextLevelMat, nextLevelName, nextLevelUsableSlots);
-
-        // 第二次读取：加载物品数据
+    /**
+     * 保存单个背包（调用方需持有背包锁）。
+     *
+     * @param backpack 背包
+     * @return 是否写入成功；乐观锁冲突时返回 {@code true}（放弃覆盖即达成目的）
+     */
+    private boolean persist(Backpack backpack) {
         try {
-            if (backpackDataFile.exists()) {
-                String json = FileUtil.readString(backpackDataFile, StandardCharsets.UTF_8);
-                JsonElement jsonElement = JsonParser.parseString(json);
-                if (jsonElement.isJsonObject()) {
-                    JsonObject jsonObj = jsonElement.getAsJsonObject();
-                    Map<Integer, ItemStack> loadedItems = new HashMap<>();
-                    Map<Integer, String> overflowItems = new LinkedHashMap<>();
-
-                    for (Map.Entry<String, JsonElement> entry : jsonObj.entrySet()) {
-                        String key = entry.getKey();
-                        if ("_level".equals(key)) {
-                            continue;
-                        }
-                        try {
-                            int slot = Integer.parseInt(key);
-                            String base64 = entry.getValue().getAsString();
-                            if (slot < usableSlots) {
-                                loadedItems.put(slot, ITEM_STACK_SERIALIZER.deserialize(base64));
-                            } else {
-                                overflowItems.put(slot, base64);
-                            }
-                        } catch (NumberFormatException e) {
-                            logger.warn("Invalid slot key in backpack data for player [{}]: {}", player.getName(), key);
-                        }
-                    }
-
-                    loadedItems.forEach((slot, item) -> backpack.setStoredItem(slot, item));
-                    backpack.getOverflowItems().putAll(overflowItems);
-                }
-            } else {
-                if (!backpackDataFile.createNewFile()) {
-                    logger.warn("Failed to create backpack data file for player [{}], please check file permissions", player.getName());
-                }
-            }
+            return persistSnapshot(backpack, backpackStateCodec.toSnapshot(backpack));
         } catch (Exception e) {
-            logger.error("Failed to load backpack data for player [{}]", player.getName(), e);
-            if (!(e instanceof IOException)) {
-                File backupFile = new File(backpackDataFile.getAbsolutePath() + ".bak." + DateUtil.format(new Date(), DateUtil.PURE_DATE_TIME_FORMAT));
-                try {
-                    logger.warn("Backpack data for player [{}] is corrupted, created a new backpack. Backup file location: {}", player.getName(), backupFile.getAbsolutePath());
-                    Files.copy(backpackDataFile.toPath(), backupFile.toPath());
-                } catch (IOException ioe) {
-                    logger.error("Failed to backup backpack data for player [{}]", player.getName(), ioe);
-                }
-            }
+            logger.error("Failed to save backpack data for player [{}]", backpack.getPlayerName(), e);
+            backpack.markDirty();
+            return false;
         }
-        return backpack;
     }
 
-    private static File getBackpackDataFile(String uuid) {
-        return BackpackPluginAccessor.getBackpackDataPath().resolve(uuid + ".json").toFile();
+    /**
+     * 把快照写库并同步内存版本号。
+     *
+     * @param backpack 背包（可能与快照对应的内存态已再次变化）
+     * @param snapshot 待写入快照
+     * @return 是否写入成功（冲突视为目标达成）
+     */
+    private boolean persistSnapshot(Backpack backpack, BackpackSnapshot snapshot) {
+        SaveOutcome outcome;
+        try {
+            outcome = backpackRepository.save(snapshot);
+        } catch (Exception e) {
+            logger.error("Failed to save backpack data for player [{}]", snapshot.playerName(), e);
+            if (backpack != null) {
+                backpack.markDirty();
+            }
+            return false;
+        }
+        if (outcome.isStale()) {
+            // 另一实例先写入：放弃本次覆盖，移除缓存以便下次从库重读
+            logger.warn("Backpack of player [{}] changed on another server, local changes from version {} discarded",
+                    snapshot.playerName(), snapshot.version());
+            return true;
+        }
+        if (backpack != null) {
+            Lock lock = backpack.getLock();
+            lock.lock();
+            try {
+                backpack.setVersion(outcome.version());
+            } finally {
+                lock.unlock();
+            }
+        }
+        return true;
     }
 
     private static String getUuid(Player player) {

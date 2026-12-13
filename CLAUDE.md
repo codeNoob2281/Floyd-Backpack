@@ -9,9 +9,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 mvn clean package
 ```
 
-Output jar: `target/Floyd-Backpack-<version>.jar`. Maven shade plugin bundles all dependencies (Floyd-Core).
+Output jar: `target/Floyd-Backpack-<version>.jar`. Maven shade plugin bundles all dependencies (Floyd-Core); JDBC drivers are excluded and loaded at runtime via `plugin.yml` `libraries`.
 
-No tests currently exist in this project.
+Tests: JUnit 5 (`mvn test`). `LegacyBackpackJsonTest` covers the legacy JSON parser; `BackpackRepositoryTest` runs the repository against a temp-file SQLite database without Bukkit.
 
 ## Architecture
 
@@ -19,9 +19,9 @@ No tests currently exist in this project.
 
 `FloydBackpackPlugin` extends `FloydPlugin` (from floyd-core), which wraps Paper's `JavaPlugin` with Spring DI.
 
-- `initialize()` — called on plugin enable. Registers Bukkit event listeners, creates data dirs.
-- `cleanup()` — called on plugin disable. Saves all backpack data to disk.
-- `reload()` — custom reload: `SettingsReloadManager.reload()` → `ConfirmOperationManager.reload()` → logger reload.
+- `initialize()` — called on plugin enable. Registers Bukkit event listeners and schedules the background legacy-JSON migration.
+- `cleanup()` — called on plugin disable. Cancels autosave and saves all backpack data to the database.
+- `reload()` — custom reload: `SettingsReloadManager.reload()` (which also re-runs `SettingsReloadAware` listeners such as `BackpackLevelConfig`) → `ConfirmOperationManager.reload()` → autosave task reload → logger reload. Database settings are NOT hot-reloaded; changing `database.*` needs a restart.
 - `getCustomConfigClasses()` — returns the `@Configuration` inner class that enables `@ComponentScan` over `com.floyd.backpack` and `com.floyd.core`.
 
 ### Command system (Floyd-Core `@SubCommandHandler`)
@@ -32,7 +32,7 @@ Commands are NOT registered in `plugin.yml` programmatically. Instead:
 2. Handler classes use `@SubCommandHandler(rootCommand = "backpack")` at class level.
 3. Individual methods use `@SubCommandMapping(commands = "...", permission = "...")`.
 4. Floyd-Core's Spring component scan discovers handlers and auto-registers subcommand routing.
-5. All handlers extend `AbstractCmdHandler` (holds `PlayerBackpackManager` reference). `BackpackSubCmdHandler` and `BackpackClearCmdHandler` are two separate handlers sharing the same root command namespace.
+5. All handlers extend `AbstractCmdHandler` (holds `PlayerBackpackManager` reference). `BackpackSubCmdHandler`, `BackpackClearCmdHandler`, `BackpackUpgradeCmdHandler` and `BackpackMigrateCmdHandler` are separate handlers sharing the same root command namespace.
 6. The fallback method (`isFallback = true`) catches unknown subcommands and shows help.
 
 To add a new subcommand: create a class extending `AbstractCmdHandler`, annotate with `@SubCommandHandler(rootCommand = "backpack")`, add methods with `@SubCommandMapping`. No other registration needed — Spring scan picks it up automatically.
@@ -47,17 +47,23 @@ To add a new subcommand: create a class extending `AbstractCmdHandler`, annotate
 
 `Backpack` implements `InventoryHolder`. Key behaviors:
 
-- **Lazy inventory creation**: `getInventory()` calls `createNewInventoryIfTitleChange()`, which checks if the title matches the current locale. If mismatched (e.g., locale changed), it creates a new `Inventory`, copies old contents, and updates the title.
-- **Size validation**: Constructor enforces `size > 0 && size % 9 == 0`. Currently always uses `DEFAULT_SIZE = 54`.
-- **Concurrency**: `ReentrantLock lock` per backpack instance guards file I/O. The `inventory` field is `volatile`, with `synchronized` block for DCL in title-change check.
+- **Global slot array + paging**: items are stored in a fixed `ItemStack[TOTAL_CAPACITY]` (516) indexed by global slot; the GUI renders `STORAGE_PER_PAGE = 45` slots per page plus a 9-slot nav bar.
+- **Lazy view creation**: `getInventory()` builds the current page view on first use; `openPage()` syncs the open view back into the slot array before switching pages.
+- **Size validation**: usable slots come from `BackpackLevelConfig` (level → slots, capped by `upgrade.max-slots`); `usableSlots` is clamped to `1..TOTAL_CAPACITY`.
+- **Concurrency**: `ReentrantLock lock` per backpack instance guards the in-memory item array; `dirty`/`version` are `volatile`. Persistence to the database happens in `PlayerBackpackManager`.
 
-### Persistence (`PlayerBackpackManager`)
+### Persistence (`PlayerBackpackManager` + `repository/`)
 
 - In-memory: `ConcurrentHashMap<String, Backpack>` keyed by UUID.
-- Disk: `plugins/FloydBackpack/backpack/<UUID>.json` — a flat JSON `{"<slotIndex>": "<base64>"}` serialized via `BukkitItemStackSerializer`.
-- Load: `getBackpack()` → `computeIfAbsent` triggers `createBackpack()`, which reads JSON and populates inventory.
-- Save: `flushBackpackToFile()` (on player quit) and `saveAllBackpack()` (on server shutdown). Both acquire the backpack's lock.
-- Corruption handling: JSON parse errors trigger backup to `.bak.<timestamp>` and return an empty backpack.
+- Database: SQLite (single server) / MySQL / PostgreSQL (cross-server), driven by `database.*` config owned by Floyd-Core. `FloydBackpackPlugin` is annotated `@EnableDatabase`, so the framework builds the `DatabaseManager` (HikariCP pool, pool size forced to 1 on SQLite) and auto-wires the ORM chain (`TypeHandlerRegistry`, `EntityMetaRegistry`, `SqlDialect`, `SqlSessionFactory`, `TransactionTemplate`) — the plugin declares none of these beans. JDBC drivers are declared in `plugin.yml` `libraries` and pulled from Maven Central at runtime, never shaded.
+- Schema: `database/BackpackSchema` creates two tables through the Floyd-Core `Create` builder — `floyd_backpack` (one row per player, `player_uuid` natural PK, `@Version` optimistic lock, `updated_at` epoch millis) and `floyd_backpack_item` (one row per slot, auto-increment PK, `item_data` base64). The auto-increment id type is chosen per dialect because SQLite only allows `AUTOINCREMENT` on `INTEGER PRIMARY KEY`.
+- Entities: `repository/entity/BackpackMetaEntity` (`@Id(INPUT)`, `@Version`) and `BackpackItemEntity` (`@Id(AUTO)`). `BackpackStateCodec` converts `Backpack` ↔ `BackpackSnapshot` (same base64 format as the legacy JSON).
+- Load: `getBackpack()` → `computeIfAbsent` → `createBackpack()`, which uses a snapshot preloaded on `PlayerJoin` (`preload`) or loads synchronously. If the database has no row but a legacy JSON file exists, the snapshot is lazily imported first.
+- Save: `persist()` → `BackpackRepository.save()` in a `TransactionTemplate`. The metadata row uses `@Version` optimistic locking (`UPDATE ... WHERE player_uuid = ? AND version = ?`); a 0-row update with the row still present means another server wrote first, so the transaction rolls back and the local change is discarded (warn log). Items are replaced wholesale (delete + `batchInsert`) in the same transaction.
+- Concurrency: `flushBackpack()` (on quit) and `saveAllBackpack()` (on shutdown) first wait for any in-flight async autosave (`PENDING_SAVES`), so a delayed autosave cannot overwrite newer data from another server.
+- Version semantics: new row starts at version 1; each successful save increments it; the in-memory `Backpack.version` tracks the database value so the next save can be validated.
+- Legacy migration: `migration/LegacyBackpackImporter` scans `plugins/FloydBackpack/backpack/*.json` on startup (and via `/bp migrate`), imports them with `overwriteIfAbsent`, archives successful files to `backpack-legacy-<timestamp>/`, and leaves failed files in place.
+- Note: `BackpackPluginAccessor.getLegacyBackpackDataPath()` is only for migration; nothing writes files there anymore.
 
 ### Config system (ConfigMe via Floyd-Core)
 
@@ -70,7 +76,7 @@ To add a new subcommand: create a class extending `AbstractCmdHandler`, annotate
 
 Spring-managed bean (created in `EventRegistry`), registered manually in `FloydBackpackPlugin.initialize()` via `Bukkit.getPluginManager().registerEvents()`.
 
-Handles: `PlayerJoin`/`PlayerRespawn` (give tool), `PlayerQuit` (flush data), `PlayerInteract` (right-click tool → open backpack), `InventoryClick`/`InventoryDrag` (prevent tool items from entering backpack).
+Handles: `PlayerJoin` (preload backpack data async + welcome), `PlayerQuit` (flush to database), `PlayerInteract` (right-click tool → open backpack), `InventoryClick`/`InventoryDrag` (prevent tool items from entering backpack, nav bar clicks).
 
 ### Tool item identification (`OpenBackpackTool`)
 

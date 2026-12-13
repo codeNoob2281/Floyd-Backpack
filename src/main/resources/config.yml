@@ -13,6 +13,25 @@ command:
 i18n:
   # Locale to use for internationalization
   locale: zh_cn
+database:
+  # Storage backend: SQLITE (single server) / MYSQL / PGSQL (cross-server backpack)
+  type: SQLITE
+  # MYSQL and PGSQL only
+  host: 127.0.0.1
+  port: 3306
+  # Database name. For SQLITE it is the file name under the plugin data folder (no .db suffix)
+  name: floyd_backpack
+  user: root
+  password: ''
+  # Extra JDBC connection properties passed to the MySQL / PostgreSQL driver
+  # (key=value pairs joined by &, values need no URL encoding). Left empty by default.
+  # MySQL 8 accounts using caching_sha2_password over a non-SSL connection need
+  # allowPublicKeyRetrieval=true; prefer sslMode over the deprecated useSSL.
+  jdbc-properties: ''
+  # Connection pool size. SQLite is forced to 1 (single writer) regardless of this value
+  pool-size: 10
+  # Import legacy plugins/FloydBackpack/backpack/*.json into the database on startup
+  migrate-legacy-files: true
 autosave:
   # Enable periodic auto-save of backpack data (prevents data loss on server crash)
   enable: true

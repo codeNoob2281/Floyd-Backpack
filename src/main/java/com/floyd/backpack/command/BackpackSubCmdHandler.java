@@ -68,6 +68,7 @@ public class BackpackSubCmdHandler extends AbstractCmdHandler {
         sender.sendMessage(CommandBackpackHelpMsg.CMD_CLEAR_DESC.content());
         sender.sendMessage(CommandBackpackHelpMsg.CMD_RELOAD_DESC.content());
         sender.sendMessage(CommandBackpackHelpMsg.CMD_VERSION_DESC.content());
+        sender.sendMessage(CommandBackpackHelpMsg.CMD_MIGRATE_DESC.content());
         sender.sendMessage(CommandBackpackHelpMsg.MORE_INFO.content());
     }
 

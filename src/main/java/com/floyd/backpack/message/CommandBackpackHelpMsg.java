@@ -28,6 +28,10 @@ public class CommandBackpackHelpMsg implements I18nMessageHolder {
     public static final LocaleMessage CMD_VERSION_DESC =
             LocaleMessage.of("command.backpack.help.cmd-version", "§3/bp version §e- §7Show version info");
 
+    public static final LocaleMessage CMD_MIGRATE_DESC =
+            LocaleMessage.of("command.backpack.help.cmd-migrate",
+                    "§3/bp migrate [--dry-run] [--force] §e- §7Import legacy JSON backpack data");
+
     public static final LocaleMessage MORE_INFO =
             LocaleMessage.of("command.backpack.help.more-info", "§eVisit §f§nhttps://github.com/codeNoob2281/Floyd-Backpack§e for more info.");
 }

@@ -8,7 +8,7 @@ Floyd-Backpack is a PaperMC server backpack plugin that provides each player wit
 
 - **54-Slot Backpack**: Each player has independent double-chest capacity storage space, isolated by UUID
 - **Backpack Tool**: Players automatically receive a tool item (Eye of Ender) when joining or respawning; right-click to open the backpack; to prevent accidental operations, the tool item cannot be stored in the backpack
-- **Data Persistence**: Automatically saves when players quit, and batch persists to JSON files when the server shuts down
+- **Data Persistence**: Stored in a database (SQLite / MySQL / PostgreSQL); written on quit, periodically auto-saved, and batch-saved on server shutdown, with automatic migration of legacy JSON data
 - **Clear Function**: One-click backpack clearing with secondary confirmation mechanism and configurable timeout
 - **Internationalization**: Built-in English and Simplified Chinese, switchable via configuration file; backpack title updates dynamically with language
 - **Hot Reload**: Supports reloading configuration without restarting the server
@@ -25,6 +25,7 @@ Floyd-Backpack is a PaperMC server backpack plugin that provides each player wit
 | `/backpack clear cancel` | - | `floydbackpack.clear` | Cancel clearing |
 | `/backpack reload` | - | `floydbackpack.reload` | Reload configuration |
 | `/backpack help` | - | `floydbackpack.help` | Display help information |
+| `/backpack migrate [--dry-run] [--force]` | - | `floydbackpack.migrate` | Import legacy JSON backpack data into the database |
 
 > Console cannot execute backpack-related commands.
 
@@ -186,17 +187,106 @@ i18n:
 
 ## Data Storage
 
-Player backpack data storage location:
+Backpack data is stored in a database. Three backends are supported:
 
-```
-plugins/FloydBackpack/backpack/<player-UUID>.json
+| Type | `database.type` | Use case |
+|------|-----------------|----------|
+| SQLite | `SQLITE` | Single server, zero config, file at `plugins/FloydBackpack/floyd_backpack.db` |
+| MySQL | `MYSQL` | Shared backpack across servers (cross-server) |
+| PostgreSQL | `PGSQL` | Shared backpack across servers (cross-server) |
+
+### Configuration examples
+
+SQLite (default, single server):
+
+```yaml
+database:
+  type: SQLITE
+  name: floyd_backpack
 ```
 
-- Each player's backpack data is saved independently with UUID naming
-- **Save Timing**: Automatically saved when players quit the server; batch saves all online player data when the server shuts down
-- **Loading Method**: Loaded from disk when opening the backpack for the first time, subsequent operations use memory cache
-- **Fault Tolerance**: If JSON data is corrupted, it is automatically backed up as `.bak.<timestamp>` file, and a new empty backpack is created for the player
-- **Thread Safety**: Each backpack instance holds a `ReentrantLock`, ensuring data safety in multi-threaded environments
+MySQL (shared across servers):
+
+```yaml
+database:
+  type: MYSQL
+  host: 127.0.0.1
+  port: 3306
+  name: floyd_backpack
+  user: root
+  password: 'your-password'
+  # Extra JDBC connection properties (passed to the MySQL/PG driver, not URL params; empty by default)
+  # MySQL 8 with caching_sha2_password over a non-SSL connection needs allowPublicKeyRetrieval=true;
+  # useSSL is deprecated, prefer sslMode (e.g. sslMode=DISABLED/PREFERRED)
+  jdbc-properties: ''
+  pool-size: 10
+```
+
+PostgreSQL:
+
+```yaml
+database:
+  type: PGSQL
+  host: 127.0.0.1
+  port: 5432
+  name: floyd_backpack
+  user: postgres
+  password: 'your-password'
+  jdbc-properties: 'sslmode=prefer'
+  pool-size: 10
+```
+
+> JDBC drivers (SQLite / MySQL / PostgreSQL) are pulled from Maven Central at first startup via `plugin.yml` `libraries` and are **not bundled into the plugin jar**. The first start needs network access; afterwards the local cache is used.
+> If the server cannot reach Maven Central, pre-place the driver jar under the server's `libraries/` in its Maven layout (e.g. `libraries/org/xerial/sqlite-jdbc/3.44.1.0/` with a minimal `pom`), or use a reachable mirror; otherwise the plugin fails to enable with `Error resolving libraries`.
+
+### Tables
+
+- `floyd_backpack`: one row per player (UUID primary key), holds level, optimistic-lock version and update time
+- `floyd_backpack_item`: one row per slot, holds the item base64 and whether it is overflow
+
+Tables are created automatically on first startup (`CREATE TABLE IF NOT EXISTS`).
+
+### Cross-server deployment
+
+1. Point every sub-server at the **same** MySQL / PostgreSQL database with identical `database.type`, `host`, `port`, `name`
+2. A player's data is written on quit from server A and loaded asynchronously on join to server B
+3. When two servers write the same player concurrently, the metadata row version acts as an optimistic lock: the first writer wins, the second discards its change (a warn log is printed) and reloads from the database on next join
+4. SQLite forces the connection pool size to 1 (single writer) and enables WAL
+
+### Save timing
+
+- On player quit (written and removed from memory)
+- Periodic autosave (`autosave`, dirty backpacks only)
+- On server shutdown (all online players)
+- Manual `/bp save-all`
+
+### Legacy data migration (upgrading from 1.2.x)
+
+Before 1.3.0 the backpack lived in `plugins/FloydBackpack/backpack/<player-UUID>.json`. On first startup, when `database.migrate-legacy-files: true` (default), the plugin imports every legacy JSON in the background:
+
+- Successfully imported files are moved to `plugins/FloydBackpack/backpack-legacy-<timestamp>/` (not deleted, for rollback checks)
+- Players already present in the database are skipped
+- Files that fail to parse stay in place and an error is logged
+
+You can also run it manually:
+
+```bash
+# Dry run: counts only, no writes, no file moves
+/bp migrate --dry-run
+
+# Actual import (skip existing players)
+/bp migrate
+
+# Force overwrite existing players
+/bp migrate --force
+```
+
+> Back up the whole `plugins/FloydBackpack/` directory (including the old `backpack/` data) before upgrading. Also back up the database before downgrading to 1.2.x, because 1.2.x only reads JSON files.
+
+### Backup tips
+
+- SQLite: copy `plugins/FloydBackpack/floyd_backpack.db` regularly (run `/bp save-all` first)
+- MySQL / PostgreSQL: dump the `floyd_backpack` and `floyd_backpack_item` tables with `mysqldump` / `pg_dump`
 
 ## Usage Notes
 
@@ -205,4 +295,4 @@ plugins/FloydBackpack/backpack/<player-UUID>.json
 3. Floyd-Core is embedded in the plugin as a Maven dependency, no additional installation required
 4. Backpack tool items cannot be stored in the backpack interface; this prevents accidental storage that would make it impossible to open the backpack
 5. After switching languages, execute `/bp reload` to make the new language settings effective
-6. It is recommended to regularly backup the data files in the `plugins/FloydBackpack/backpack/` directory
+6. Changing `database.*` requires a **server restart** (the connection pool is not hot-reloaded)

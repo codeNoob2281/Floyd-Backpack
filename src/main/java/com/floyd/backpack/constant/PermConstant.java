@@ -50,4 +50,9 @@ public class PermConstant {
      */
     public static final String SAVE_ALL = PREFIX + "saveall";
 
+    /**
+     * 历史数据迁移权限
+     */
+    public static final String MIGRATE = PREFIX + "migrate";
+
 }

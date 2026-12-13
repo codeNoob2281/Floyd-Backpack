@@ -12,6 +12,7 @@ command:
       cmd-clear: "§3/bp clear §e- §7Clear Backpack"
       cmd-reload: "§3/bp reload §e- §7Reload Config"
       cmd-version: "§3/bp version §e- §7Show version info"
+      cmd-migrate: "§3/bp migrate [--dry-run] [--force] §e- §7Import legacy JSON backpack data"
       more-info: "§eVisit §f§nhttps://github.com/codeNoob2281/Floyd-Backpack§e for more info."
     version:
       info: "§b[Floyd-Backpack] §aVersion: {0} §7| §aAuthor: {1}"
@@ -19,6 +20,12 @@ command:
       start: "§aSaving all backpack data..."
       success: "§aBackpack data saved, success: §c{0}§a, failed: §c{1}§a."
       no-permission: "§cNo permission to save all backpack data."
+    migrate:
+      start: "§aMigrating legacy backpack files into the database..."
+      dry-run: "§e[Dry-run] total: §c{0}§e, importable: §a{1}§e, skipped: §6{2}§e, failed: §c{3}§e. No changes were made."
+      summary: "§aMigration finished. total: §c{0}§a, imported: §a{1}§a, skipped: §6{2}§a, failed: §c{3}§a."
+      no-files: "§eNo legacy backpack JSON files were found."
+      failed: "§cMigration failed, please check the console for details."
     clear:
       feature-disabled: "§cClear backpack feature is not enabled."
       pending-operation-exists: "§eA pending confirmation operation already exists, please proceed."

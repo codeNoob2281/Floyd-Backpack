@@ -18,7 +18,15 @@ public class BackpackPluginAccessor {
         return getPlugin().getPluginName();
     }
 
-    public static Path getBackpackDataPath() {
+    /**
+     * 旧版文件存储目录：{@code plugins/FloydBackpack/backpack/}。
+     * <p>
+     * 1.3.0 起背包数据存数据库，此目录只用于历史数据迁移（见 {@code LegacyBackpackImporter}），
+     * 不再有新文件写入。
+     *
+     * @return 旧数据目录路径
+     */
+    public static Path getLegacyBackpackDataPath() {
         return getPlugin().getDataFolder().toPath().resolve("backpack");
     }
 

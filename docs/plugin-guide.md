@@ -8,7 +8,7 @@ Floyd-Backpack 是一个 PaperMC 服务器背包插件，为每位玩家提供�
 
 - **54 格背包**: 每位玩家拥有独立的双箱容量存储空间，数据按 UUID 隔离
 - **背包工具**: 玩家加入或重生时自动获取工具物品（末影之眼），右键点击即可打开背包；为防止误操作，工具物品无法存入背包
-- **数据持久化**: 玩家退出时自动保存，服务器关闭时批量持久化到 JSON 文件
+- **数据持久化**: 数据存数据库（SQLite / MySQL / PostgreSQL），退出时落库、定时自动保存、关服批量保存
 - **清空功能**: 一键清空背包，支持二次确认机制和可配置的超时时间
 - **国际化**: 内置英文和简体中文，通过配置文件切换，背包标题随语言动态更新
 - **热重载**: 支持不重启服务器重新加载配置
@@ -25,6 +25,7 @@ Floyd-Backpack 是一个 PaperMC 服务器背包插件，为每位玩家提供�
 | `/backpack clear cancel` | - | `floydbackpack.clear` | 取消清空 |
 | `/backpack reload` | - | `floydbackpack.reload` | 重新加载配置 |
 | `/backpack help` | - | `floydbackpack.help` | 显示帮助信息 |
+| `/backpack migrate [--dry-run] [--force]` | - | `floydbackpack.migrate` | 导入历史 JSON 背包数据到数据库 |
 
 > 控制台无法执行背包相关命令。
 
@@ -186,17 +187,106 @@ i18n:
 
 ## 数据存储
 
-玩家背包数据存储位置：
+背包数据存放在数据库中，支持三种后端：
 
-```
-plugins/FloydBackpack/backpack/<玩家UUID>.json
+| 类型 | `database.type` | 适用场景 |
+|------|-----------------|----------|
+| SQLite | `SQLITE` | 单体服务器，零配置，数据库文件在 `plugins/FloydBackpack/floyd_backpack.db` |
+| MySQL | `MYSQL` | 多服共享背包（跨服场景） |
+| PostgreSQL | `PGSQL` | 多服共享背包（跨服场景） |
+
+### 配置示例
+
+SQLite（默认，单体服务器）：
+
+```yaml
+database:
+  type: SQLITE
+  name: floyd_backpack
 ```
 
-- 每位玩家的背包数据以 UUID 命名独立保存
-- **保存时机**: 玩家退出服务器时自动保存；服务器关闭时批量保存所有在线玩家数据
-- **加载方式**: 首次打开背包时从磁盘加载，后续操作使用内存缓存
-- **容错机制**: 若 JSON 数据损坏，自动备份为 `.bak.<时间戳>` 文件，并为玩家创建新的空背包
-- **并发安全**: 每个背包实例持有 `ReentrantLock`，保证多线程环境下的数据安全
+MySQL（多服共库）：
+
+```yaml
+database:
+  type: MYSQL
+  host: 127.0.0.1
+  port: 3306
+  name: floyd_backpack
+  user: root
+  password: 'your-password'
+  # 额外 JDBC 连接属性（作为驱动连接属性传给 MySQL/PG，非 URL 参数；默认空）
+  # MySQL 8 使用 caching_sha2_password 且非 SSL 连接时按需加 allowPublicKeyRetrieval=true；
+  # useSSL 已弃用，建议改用 sslMode（如 sslMode=DISABLED/PREFERRED）
+  jdbc-properties: ''
+  pool-size: 10
+```
+
+PostgreSQL：
+
+```yaml
+database:
+  type: PGSQL
+  host: 127.0.0.1
+  port: 5432
+  name: floyd_backpack
+  user: postgres
+  password: 'your-password'
+  jdbc-properties: 'sslmode=prefer'
+  pool-size: 10
+```
+
+> JDBC 驱动（SQLite / MySQL / PostgreSQL）通过 `plugin.yml` 的 `libraries` 在首次启动时从 Maven Central 拉取，**不打包进插件 jar**。首次启动需能访问外网，之后走本地缓存。
+> 若服务器无法访问 Maven Central，可提前把驱动 jar 放到服务端 `libraries/` 下对应的 Maven 目录（如 `libraries/org/xerial/sqlite-jdbc/3.44.1.0/`，同时放一份最简 `pom`），或改用可访问的内网镜像，否则插件会因 `Error resolving libraries` 无法启用。
+
+### 表结构
+
+- `floyd_backpack`：一名玩家一行（UUID 主键），保存等级、乐观锁版本号与更新时间
+- `floyd_backpack_item`：一个槽位一行，保存物品 base64 数据与是否溢出
+
+表在首次启动时自动创建（`CREATE TABLE IF NOT EXISTS`），无需手动建表。
+
+### 跨服部署
+
+1. 所有子服配置**同一个** MySQL / PostgreSQL 库，且 `database.type`、`host`、`port`、`name` 完全一致
+2. 玩家在 A 服退出后数据立即落库；进入 B 服时异步加载最新数据
+3. 两台服务器同时写同一玩家时，元数据行的版本号做乐观锁：先写入者生效，后写入者放弃本次修改（日志 warn），下次进服从库重读
+4. SQLite 的连接池大小会被强制为 1（单写者），并使用 WAL 模式
+
+### 保存时机
+
+- 玩家退出服务器时落库并从内存移除
+- 定时自动保存（`autosave`，仅写脏数据）
+- 服务器关闭时批量保存所有在线玩家数据
+- 手动 `/bp save-all`
+
+### 历史数据迁移（从 1.2.x 升级）
+
+1.3.0 之前版本把背包保存在 `plugins/FloydBackpack/backpack/<玩家UUID>.json`。首次启动时若 `database.migrate-legacy-files: true`（默认），插件会在后台自动导入所有旧 JSON：
+
+- 成功导入的文件移动到 `plugins/FloydBackpack/backpack-legacy-<时间戳>/`（不删除，便于回滚核对）
+- 库中已存在的玩家跳过
+- 解析失败的文件保留原地并打印错误日志
+
+也可手动执行：
+
+```bash
+# 试运行：只统计，不写库、不移动文件
+/bp migrate --dry-run
+
+# 实际导入（已存在的跳过）
+/bp migrate
+
+# 强制覆盖已存在的玩家
+/bp migrate --force
+```
+
+> 升级前请先备份 `plugins/FloydBackpack/` 整个目录（包括旧 `backpack/` 数据）。降级回 1.2.x 前也必须备份数据库，因为 1.2.x 只读 JSON 文件。
+
+### 备份建议
+
+- SQLite：定期复制 `plugins/FloydBackpack/floyd_backpack.db`（建议先 `/bp save-all`）
+- MySQL / PostgreSQL：使用 `mysqldump` / `pg_dump` 定期导出 `floyd_backpack` 与 `floyd_backpack_item` 两张表
 
 ## 使用须知
 
@@ -205,4 +295,4 @@ plugins/FloydBackpack/backpack/<玩家UUID>.json
 3. Floyd-Core 已作为 Maven 依赖内嵌在插件中，无需额外安装
 4. 背包工具物品无法存入背包界面，这是为了防止误存导致无法打开背包
 5. 切换语言后需执行 `/bp reload` 使新语言设置生效
-6. 建议定期备份 `plugins/FloydBackpack/backpack/` 目录下的数据文件
+6. 修改 `database.*` 配置后需**重启服务器**（数据库连接池不会热重载）
